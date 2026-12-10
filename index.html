@@ -48,7 +48,7 @@ a{color:var(--red2);text-decoration:none}
 <div id="modal"></div><div id="dlg"></div>
 <script>
 // ====== CONFIG (à remplir) ======
-const SUPABASE_URL="https://oyzzxbvxwdrdetkrbhab.supabase.co",SUPABASE_KEY="sb_publishable_-UBGRE308MVUuxaTNyjwpA_IY28Swft",SHEETS_URL="https://script.google.com/macros/s/AKfycbzyShgY469Uk2jlte4BJmC9KV2xqyV5DXpbLUS5sJCkZIj9flugqExKyVUAIoG6l1wY/exec";
+const SUPABASE_URL="https://VOTRE-PROJET.supabase.co",SUPABASE_KEY="VOTRE_CLE_ANON_PUBLIQUE",SHEETS_URL="";
 // ====== Couche Supabase (même interface que l'ancienne base) ======
 const SB=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);let role=null;const subs={};
 const mkDoc=(c,i)=>({
@@ -63,7 +63,7 @@ const dbShim={doc:p=>{const[c,i]=p.split("/");return mkDoc(c,i)},
 window.claude={use:async n=>n==="db"?dbShim:n==="downloads"?{save:async({filename,data})=>{const a=document.createElement("a");a.href=URL.createObjectURL(data);a.download=filename;a.click()}}:{isOwner:async()=>role==="admin",canEdit:async()=>role==="admin",can:async()=>role==="admin"||role==="contrib"}};
 async function mkSheet(id,r){if(!SHEETS_URL)return toast("Feuille Google non configurée (SHEETS_URL).");toast("Création de la feuille Google…");
  const{data}=await SB.auth.getSession();const res=await fetch(SHEETS_URL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({jwt:data.session.access_token,id,title:r.title,date:r.date,sector:r.sector})});
- const j=await res.json();if(!j.url)throw new Error(j.error||"échec");await db.doc("reunions/"+id).update({sheetUrl:j.url});toast("Feuille créée ✔")}
+ const j=await res.json();if(!j.url)throw new Error(j.error||"échec");await db.doc("reunions/"+id).update({sheetUrl:j.url});toast(j.warn?"Feuille créée mais : "+j.warn:"Feuille créée ✔")}
 const SECT=["Dely Ibrahim","Ben Aknoun","Saïd Hamdine"];
 let M=[],R=[],C=[],S={threshold:3},tab="dash",db=null,admin=false,canW=false,dl=null,ui={q:"",sec:"",flt:"",mt:null,ct:null,mq:"",msec:"",cu:false};
 const $=s=>document.querySelector(s);
@@ -170,7 +170,7 @@ function cotSum(c,L){const n=L.filter(m=>(+(c.paid&&c.paid[m.id])||0)>=c.amount)
 function cotList(c,L){const q=ui.mq.toLowerCase();return L.filter(m=>`${m.nom} ${m.prenom}`.toLowerCase().includes(q)&&(!ui.cu||(+(c.paid&&c.paid[m.id])||0)<c.amount)).map(m=>{const p=+(c.paid&&c.paid[m.id])||0;return `<div class="li"><span class="f">${esc(m.nom)} ${esc(m.prenom)}<br><span class="tag ${p>=c.amount?"o":"r"}">${p>=c.amount?"Payé":p>0?"Partiel":"Impayé"}</span></span><input type="number" min="0" value="${p}" data-pay="${m.id}" ${canW?"":"disabled"}><button class="g" data-full="${m.id}" ${canW?"":"disabled"}>✔ Payé</button></div>`}).join("")||'<p class="mu">Aucun membre.</p>'}
 // ---- writes
 let Q=Promise.resolve();let pend=null;
-function toast(m){const d=document.createElement("div");d.textContent=m;d.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:#000;color:#fff;border:1px solid var(--red);padding:10px 16px;border-radius:10px;z-index:50;max-width:90%;text-align:center";document.body.appendChild(d);setTimeout(()=>d.remove(),3500)}
+function toast(m){const d=document.createElement("div");d.textContent=m;d.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:#000;color:#fff;border:1px solid var(--red);padding:10px 16px;border-radius:10px;z-index:50;max-width:90%;text-align:center";document.body.appendChild(d);setTimeout(()=>d.remove(),7000)}
 function ask(msg,fn){pend=fn;$("#dlg").innerHTML=`<div class="ov" style="z-index:40;align-items:center" data-act="dno"><div class="md"><p style="margin-top:0"><b>${esc(msg)}</b></p><div class="row"><button class="b" data-act="dyes">Confirmer</button><button class="g" data-act="dno">Annuler</button></div></div></div>`}
 const W=f=>(Q=Q.then(async()=>{try{await Promise.race([f(),new Promise((_,j)=>setTimeout(()=>j({message:"délai dépassé, réessaie"}),15000))])}catch(e){toast("Action refusée ou impossible : "+(e.message||e.code))}}));
 const memData=()=>({nom:$("#en").value.trim(),prenom:$("#ep").value.trim(),sector:$("#es").value,tel:$("#et").value.trim(),since:$("#esn")?$("#esn").value:""});
