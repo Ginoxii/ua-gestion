@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gestion des membres</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<style>
+:root{--bg:#f6f4f4;--card:#fff;--tx:#17110f;--mu:#6d6361;--bd:#e4dcdb;--red:#c8102e;--red2:#8f0b20;--ok:#1b8a4b;--warn:#c77700;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d0b0b;--card:#1a1616;--tx:#f3eded;--mu:#a39a98;--bd:#2f2828;--red:#ef2b4a;--red2:#ff6b82;--ok:#3ed17c;--warn:#ffb340}}
+:root[data-theme="dark"]{--bg:#0d0b0b;--card:#1a1616;--tx:#f3eded;--mu:#a39a98;--bd:#2f2828;--red:#ef2b4a;--red2:#ff6b82;--ok:#3ed17c;--warn:#ffb340}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{background:#000;color:#fff;padding:12px 16px;display:flex;align-items:center;gap:10px;border-bottom:3px solid var(--red);position:sticky;top:env(safe-area-inset-top,0px);z-index:5}
+header h1{font-size:17px;margin:0;flex:1}header h1 b{color:var(--red)}
+nav{display:flex;gap:4px;overflow-x:auto;padding:8px 12px;background:var(--card);border-bottom:1px solid var(--bd)}
+nav button{flex:1;min-width:max-content;border:0;background:none;color:var(--mu);padding:9px 12px;border-radius:8px;font-weight:600;cursor:pointer}
+nav button.on{background:var(--red);color:#fff}
+main{max-width:1000px;margin:0 auto;padding:14px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:14px}
+.card h2{margin:0 0 10px;font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:var(--card);border:1px solid var(--bd);border-left:4px solid var(--red);border-radius:10px;padding:12px}
+.kpi b{display:block;font-size:22px}.kpi span{color:var(--mu);font-size:12px}
+input,select,textarea{width:100%;padding:9px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx);font:inherit}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.row>*{flex:1;min-width:130px}
+button.b{background:var(--red);color:#fff;border:0;padding:9px 14px;border-radius:8px;font-weight:600;cursor:pointer;flex:0 0 auto}
+button.g{background:none;color:var(--tx);border:1px solid var(--bd);padding:8px 12px;border-radius:8px;cursor:pointer;flex:0 0 auto}
+button:disabled{opacity:.4;cursor:not-allowed}
+.tw{overflow-x:auto}table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--bd);white-space:nowrap}th{font-size:12px;color:var(--mu)}
+tr.cl{cursor:pointer}tr.cl:hover{background:var(--bg)}
+.tag{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;font-weight:600;background:var(--bg);border:1px solid var(--bd)}
+.r{background:var(--red);color:#fff;border-color:var(--red)}.w{color:var(--warn);border-color:var(--warn)}.o{color:var(--ok);border-color:var(--ok)}
+.mu{color:var(--mu)}.li{display:flex;align-items:center;gap:10px;padding:9px 4px;border-bottom:1px solid var(--bd)}.li>.f{flex:1}
+.li input[type=checkbox]{width:22px;height:22px;flex:0 0 auto}.li input[type=number]{width:110px}
+.ov{position:fixed;inset:0;background:#000a;z-index:20;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:max(14px,env(safe-area-inset-top,0px)) 12px 14px}
+.md{background:var(--card);border-radius:14px;max-width:640px;width:100%;padding:16px;border-top:4px solid var(--red)}
+.bar{height:8px;background:var(--bd);border-radius:9px;overflow:hidden}.bar i{display:block;height:100%;background:var(--red)}
+a{color:var(--red2);text-decoration:none}
+@media print{header,nav,.np{display:none!important}.card{border:0}}
+</style>
+</head>
+<body>
+<header><h1>Gestion <b>des membres</b></h1><span id="who" class="tag"></span><button class="g" id="out" style="color:#fff;border-color:#555">Quitter</button><button class="g" id="theme" style="color:#fff;border-color:#555">◐</button></header>
+<nav id="nav"></nav>
+<main id="app"><p class="mu">Chargement…</p></main>
+<div id="modal"></div><div id="dlg"></div>
+<script>
+// ====== CONFIG (à remplir) ======
+const SUPABASE_URL="https://oyzzxbvxwdrdetkrbhab.supabase.co",SUPABASE_KEY="sb_publishable_-UBGRE308MVUuxaTNyjwpA_IY28Swft",SHEETS_URL="https://script.google.com/macros/s/AKfycbzyShgY469Uk2jlte4BJmC9KV2xqyV5DXpbLUS5sJCkZIj9flugqExKyVUAIoG6l1wY/exec";
+// ====== Couche Supabase (même interface que l'ancienne base) ======
+const SB=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);let role=null;const subs={};
+const mkDoc=(c,i)=>({
+ async set(d){const{error}=await SB.from("docs").upsert({collection:c,id:i,data:d,updated_at:new Date().toISOString()});if(error)throw error},
+ async update(p){const{error}=await SB.rpc("merge_doc",{p_col:c,p_id:i,p_patch:p});if(error)throw error},
+ async delete(){const{error}=await SB.from("docs").delete().eq("collection",c).eq("id",i);if(error)throw error}});
+let chan=null;
+const dbShim={doc:p=>{const[c,i]=p.split("/");return mkDoc(c,i)},
+ collection:c=>({onSnapshot(cb,err){const m=new Map(),emit=()=>cb({docs:[...m].map(([id,data])=>({id,data:()=>data}))});subs[c]={m,emit};
+  SB.from("docs").select("id,data").eq("collection",c).range(0,4999).then(({data,error})=>{if(error)return err&&err(error);data.forEach(r=>m.set(r.id,r.data));emit()});
+  if(!chan)chan=SB.channel("docs").on("postgres_changes",{event:"*",schema:"public",table:"docs"},p=>{const row=p.eventType==="DELETE"?p.old:p.new,sc=subs[row.collection];if(!sc)return;if(p.eventType==="DELETE")sc.m.delete(row.id);else sc.m.set(row.id,row.data);sc.emit()}).subscribe();}})};
+window.claude={use:async n=>n==="db"?dbShim:n==="downloads"?{save:async({filename,data})=>{const a=document.createElement("a");a.href=URL.createObjectURL(data);a.download=filename;a.click()}}:{isOwner:async()=>role==="admin",canEdit:async()=>role==="admin",can:async()=>role==="admin"||role==="contrib"}};
+async function mkSheet(id,r){if(!SHEETS_URL)return toast("Feuille Google non configurée (SHEETS_URL).");toast("Création de la feuille Google…");
+ const{data}=await SB.auth.getSession();const res=await fetch(SHEETS_URL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({jwt:data.session.access_token,id,title:r.title,date:r.date,sector:r.sector})});
+ const j=await res.json();if(!j.url)throw new Error(j.error||"échec");await db.doc("reunions/"+id).update({sheetUrl:j.url});toast("Feuille créée ✔")}
+const SECT=["Dely Ibrahim","Ben Aknoun","Saïd Hamdine"];
+let M=[],R=[],C=[],S={threshold:3},tab="dash",db=null,admin=false,canW=false,dl=null,ui={q:"",sec:"",flt:"",mt:null,ct:null,mq:"",msec:"",cu:false};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtD=d=>d?new Date(d+"T12:00").toLocaleDateString("fr-FR",{day:"2-digit",month:"short",year:"numeric"}):"";
+const DA=n=>Math.round(n).toLocaleString("fr-FR")+" DA";
+const uid=()=>"x"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const live=()=>M.filter(m=>!m.deleted);
+const mts=()=>[...R].sort((a,b)=>(a.date+a.id).localeCompare(b.date+b.id));
+// ---- stats
+function stats(m){
+  const el=mts().filter(r=>(!r.sector||r.sector===m.sector)&&(!m.since||r.date>=m.since));
+  let miss=0,cur=0,max=0,run=0;const hist=[];
+  el.forEach(r=>{const p=!!(r.present&&r.present[m.id]);hist.push({r,p});if(p)run=0;else{miss++;run++;max=Math.max(max,run)}});
+  for(let i=el.length-1;i>=0;i--){if(r_p(el[i],m))break;cur++}
+  let unp=0,due=0,paidT=0;const ch=[];
+  [...C].filter(c=>!m.since||c.date>=m.since).sort((a,b)=>a.date.localeCompare(b.date)).forEach(c=>{const p=+(c.paid&&c.paid[m.id])||0,d=+c.amount||0;paidT+=Math.min(p,d);if(p<d){unp++;due+=d-p}ch.push({c,p})});
+  const rate=el.length?Math.round((el.length-miss)/el.length*100):null;
+  return{n:el.length,miss,cur,max,unp,due,paidT,rate,hist,ch,alert:cur>=S.threshold||unp>=3};
+}
+const r_p=(r,m)=>!!(r.present&&r.present[m.id]);
+// ---- render
+function render(){
+  $("#nav").innerHTML=[["dash","Tableau de bord"],["mem","Membres"],["mee","Réunions"],["cot","Cotisations"],["set","Outils"]].map(([k,l])=>`<button class="${tab===k?"on":""}" data-tab="${k}">${l}</button>`).join("");
+  const v={dash,mem,mee,cot,set:tools}[tab]();$("#app").innerHTML=v;
+}
+function dash(){
+  const L=live(),act=L.filter(m=>m.status!=="inactif"),st=L.map(m=>({m,s:stats(m)}));
+  const totEl=st.reduce((a,x)=>a+x.s.n,0),totMiss=st.reduce((a,x)=>a+x.s.miss,0);
+  const exp=C.reduce((a,c)=>a+(+c.amount||0)*act.length,0),got=st.reduce((a,x)=>a+x.s.paidT,0),unp=st.reduce((a,x)=>a+x.s.due,0);
+  const al=st.filter(x=>x.s.alert&&x.m.status!=="inactif");
+  const sec=SECT.map(s=>{const g=st.filter(x=>x.m.sector===s);const n=g.reduce((a,x)=>a+x.s.n,0),ms=g.reduce((a,x)=>a+x.s.miss,0);return `<tr><td>${esc(s)}</td><td>${g.length}</td><td>${n?Math.round((n-ms)/n*100)+"%":"–"}</td><td>${DA(g.reduce((a,x)=>a+x.s.due,0))}</td></tr>`}).join("");
+  const top=st.filter(x=>x.s.rate!==null&&x.s.n>=1).sort((a,b)=>b.s.rate-a.s.rate||a.s.miss-b.s.miss).slice(0,5);
+  const dbt=st.filter(x=>x.s.due>0).sort((a,b)=>b.s.due-a.s.due).slice(0,5);
+  return `<div class="grid"><div class="kpi"><b>${L.length}</b><span>Membres (${act.length} actifs)</span></div><div class="kpi"><b>${R.length}</b><span>Réunions</span></div><div class="kpi"><b>${totEl?Math.round((totEl-totMiss)/totEl*100)+"%":"–"}</b><span>Taux de présence</span></div><div class="kpi"><b>${DA(got)}</b><span>Cotisations encaissées</span></div><div class="kpi"><b>${DA(unp)}</b><span>Impayés</span></div><div class="kpi"><b>${al.length}</b><span>Membres en alerte</span></div></div>
+  <div class="card"><h2>⚠ Alertes (≥ ${S.threshold} absences d’affilée ou ≥ 3 impayés)</h2>${al.length?al.map(x=>mrow(x.m,x.s)).join(""):'<p class="mu">Aucune alerte.</p>'}</div>
+  <div class="card tw"><h2>Par secteur</h2><table><tr><th>Secteur</th><th>Membres</th><th>Présence</th><th>Impayés</th></tr>${sec}</table></div>
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"><div class="card" style="margin:0"><h2>🏆 Les plus assidus</h2>${top.map(x=>`<div class="li" data-m="${x.m.id}" style="cursor:pointer"><span class="f">${esc(x.m.nom)} ${esc(x.m.prenom)}</span><span class="tag o">${x.s.rate}%</span></div>`).join("")||'<p class="mu">Pas encore de données.</p>'}</div>
+  <div class="card" style="margin:0"><h2>💸 Plus gros impayés</h2>${dbt.map(x=>`<div class="li" data-m="${x.m.id}" style="cursor:pointer"><span class="f">${esc(x.m.nom)} ${esc(x.m.prenom)}</span><span class="tag r">${DA(x.s.due)}</span></div>`).join("")||'<p class="mu">Aucun impayé.</p>'}</div></div>`;
+}
+function badges(s){return `<span class="tag ${s.miss?"w":"o"}">${s.miss} abs.</span> <span class="tag ${s.cur>=S.threshold?"r":""}">${s.cur} d’affilée</span> <span class="tag ${s.unp?"r":"o"}">${s.unp} impayé${s.unp>1?"s":""}</span>`}
+function mrow(m,s){return `<div class="li" data-m="${m.id}" style="cursor:pointer"><span class="f"><b>${esc(m.nom)} ${esc(m.prenom)}</b><br><span class="mu">${esc(m.sector)}</span></span><span>${badges(s)}</span></div>`}
+function wa(t){let n=String(t||"").replace(/\D/g,"");if(n.startsWith("0"))n="213"+n.slice(1);return n}
+function mem(){
+  const q=ui.q.toLowerCase();
+  let L=ui.flt==="trash"?M.filter(m=>m.deleted):live();
+  let rows=L.map(m=>({m,s:stats(m)})).filter(({m,s})=>(!ui.sec||m.sector===ui.sec)&&(`${m.nom} ${m.prenom} ${m.tel}`.toLowerCase().includes(q))&&(!ui.flt||ui.flt==="trash"||(ui.flt==="alert"&&s.alert)||(ui.flt==="unp"&&s.unp)||(ui.flt==="abs"&&s.cur>=S.threshold)||(ui.flt==="ina"&&m.status==="inactif")||(ui.flt==="act"&&m.status!=="inactif")));
+  rows.sort((a,b)=>(a.m.nom+a.m.prenom).localeCompare(b.m.nom+b.m.prenom));
+  return `<div class="card np"><div class="row"><input id="q" placeholder="🔍 Rechercher nom, prénom, téléphone" value="${esc(ui.q)}"><select id="fs"><option value="">Tous secteurs</option>${SECT.map(s=>`<option ${ui.sec===s?"selected":""}>${esc(s)}</option>`).join("")}</select><select id="ff">${[["","Tous"],["act","Actifs"],["ina","Inactifs"],["alert","En alerte"],["unp","Avec impayés"],["abs","Absents récurrents"],["trash","🗑 Corbeille"]].map(([k,l])=>`<option value="${k}" ${ui.flt===k?"selected":""}>${l}</option>`).join("")}</select></div>
+  <div class="row"><button class="b" data-act="newm" ${admin?"":"disabled"}>+ Ajouter un membre</button><button class="g" data-act="csv">⬇ Export CSV</button></div></div>
+  <div class="card tw"><h2>${rows.length} membre${rows.length>1?"s":""}</h2><table><tr><th>Nom</th><th>Secteur</th><th>Téléphone</th><th>Abs.</th><th>D’affilée</th><th>Impayés</th><th class="np"></th></tr>${rows.map(({m,s})=>`<tr class="cl" data-m="${m.id}"><td><b>${esc(m.nom)}</b> ${esc(m.prenom)} ${m.status==="inactif"?'<span class="tag">inactif</span>':""}${s.alert?' <span class="tag r">!</span>':""}</td><td>${esc(m.sector)}</td><td>${esc(m.tel)}</td><td>${s.miss}</td><td>${s.cur}</td><td>${s.unp?DA(s.due):"–"}</td><td class="np"><a href="tel:${esc(m.tel)}" onclick="event.stopPropagation()">📞</a> <a href="https://wa.me/${wa(m.tel)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">💬</a></td></tr>`).join("")}</table></div>`;
+}
+function mee(){
+  const L=[...R].sort((a,b)=>b.date.localeCompare(a.date));
+  return `<div class="card np"><h2>Nouvelle réunion</h2><div class="row"><input type="date" id="rd" value="${new Date().toISOString().slice(0,10)}"><input id="rt" placeholder="Titre / lieu"><select id="rs"><option value="">Tous les secteurs</option>${SECT.map(s=>`<option>${esc(s)}</option>`).join("")}</select><button class="b" data-act="addr" ${admin?"":"disabled"}>Créer</button></div></div>
+  <div class="card"><h2>${L.length} réunion${L.length>1?"s":""}</h2>${L.map(r=>{const n=Object.values(r.present||{}).filter(Boolean).length;const tot=live().filter(m=>m.status!=="inactif"&&(!r.sector||m.sector===r.sector)).length;return `<div class="li" data-r="${r.id}" style="cursor:pointer"><span class="f"><b>${esc(r.title||"Réunion")}</b><br><span class="mu">${fmtD(r.date)} · ${esc(r.sector||"Tous secteurs")}</span></span><span class="tag ${n<tot/2?"w":"o"}">${n}/${tot} présents</span></div>`}).join("")||'<p class="mu">Aucune réunion.</p>'}</div>`;
+}
+function cot(){
+  const L=[...C].sort((a,b)=>b.date.localeCompare(a.date)),act=live().filter(m=>m.status!=="inactif");
+  return `<div class="card np"><h2>Nouvelle cotisation</h2><div class="row"><input type="date" id="cd" value="${new Date().toISOString().slice(0,10)}"><input id="ct" placeholder="Motif (ex. Aïd, mariage…)"><input id="ca" type="number" min="0" placeholder="Montant par membre (DA)"><button class="b" data-act="addc" ${admin?"":"disabled"}>Créer</button></div></div>
+  <div class="card"><h2>${L.length} cotisation${L.length>1?"s":""}</h2>${L.map(c=>{const p=act.filter(m=>(+(c.paid&&c.paid[m.id])||0)>=c.amount).length;return `<div class="li" data-c="${c.id}" style="cursor:pointer"><span class="f"><b>${esc(c.title)}</b><br><span class="mu">${fmtD(c.date)} · ${DA(c.amount)} / membre</span></span><span class="tag ${p<act.length?"w":"o"}">${p}/${act.length} payés</span></div>`}).join("")||'<p class="mu">Aucune cotisation.</p>'}</div>`;
+}
+function tools(){
+  return `<div class="card"><h2>Paramètres</h2><div class="row"><label class="mu" style="flex:2">Alerte après combien d’absences consécutives ?</label><input type="number" id="thr" min="1" value="${S.threshold}" ${admin?"":"disabled"}></div></div>
+  <div class="card"><h2>Importer des membres (CSV)</h2><p class="mu">Colonnes : nom ; prénom ; secteur ; téléphone — une ligne par membre (copie depuis Excel possible).</p><textarea id="imp" rows="5" placeholder="Benali;Karim;Dely Ibrahim;0555123456"></textarea><div class="row" style="margin-top:8px"><input type="file" id="impf" accept=".csv,.txt"><button class="b" data-act="imp" ${admin?"":"disabled"}>Importer</button></div></div>
+  <div class="card"><h2>Sauvegarde</h2><div class="row"><button class="g" data-act="bk">⬇ Télécharger toutes les données (JSON)</button><button class="g" data-act="csv">⬇ Liste des membres (CSV)</button><button class="g" data-act="unpcsv">⬇ Liste des impayés (CSV)</button></div></div>
+  <div class="card"><h2>Rôles</h2><p class="mu">Propriétaire/Éditeur : tout gérer. Contributeur : pointer les présences et encaisser les cotisations. Lecteur : consulter. Gérez les accès avec le bouton Partager de la page.</p></div>`;
+}
+// ---- modals
+const modal=h=>{if(!h)ui.mt=ui.ct=null;$("#modal").innerHTML=h?`<div class="ov" data-act="close"><div class="md">${h}</div></div>`:""};
+function memberModal(id){
+  const m=M.find(x=>x.id===id);if(!m)return;const s=stats(m);
+  modal(`<h2 style="margin-top:0">${esc(m.nom)} ${esc(m.prenom)} ${m.deleted?'<span class="tag">corbeille</span>':""}</h2>
+  <p class="mu">${esc(m.sector)}${m.age?" · "+esc(m.age)+" ans":""}${m.taille?" · taille "+esc(m.taille):""}</p>
+  <div class="grid"><div class="kpi"><b>${s.miss}/${s.n}</b><span>Réunions ratées</span></div><div class="kpi"><b>${s.cur}</b><span>Absences d’affilée (actuel)</span></div><div class="kpi"><b>${s.max}</b><span>Record d’affilée</span></div><div class="kpi"><b>${s.unp}</b><span>Cotisations impayées</span></div><div class="kpi"><b>${DA(s.due)}</b><span>Reste à payer</span></div><div class="kpi"><b>${s.rate===null?"–":s.rate+"%"}</b><span>Présence</span></div></div>
+  ${s.rate!==null?`<div class="bar"><i style="width:${s.rate}%"></i></div>`:""}
+  <div class="row" style="margin-top:12px"><input id="en" value="${esc(m.nom)}" placeholder="Nom"><input id="ep" value="${esc(m.prenom)}" placeholder="Prénom"></div>
+  <div class="row"><select id="es">${SECT.map(x=>`<option ${m.sector===x?"selected":""}>${esc(x)}</option>`).join("")}</select><input id="et" value="${esc(m.tel)}" placeholder="Téléphone" inputmode="tel"><select id="est"><option value="actif">Actif</option><option value="inactif" ${m.status==="inactif"?"selected":""}>Inactif</option></select></div>
+  <div class="row"><label class="mu" style="flex:2">Membre depuis (vide = depuis toujours)</label><input type="date" id="esn" value="${esc(m.since||"")}"></div><textarea id="eno" rows="2" placeholder="Notes">${esc(m.notes)}</textarea>
+  <div class="row" style="margin-top:8px"><button class="b" data-act="savem" data-id="${id}" ${admin?"":"disabled"}>Enregistrer</button>${m.deleted?`<button class="g" data-act="restm" data-id="${id}" ${admin?"":"disabled"}>Restaurer</button>`:`<button class="g" data-act="delm" data-id="${id}" ${admin?"":"disabled"}>🗑 Supprimer</button>`}<a class="g" style="padding:8px 12px;border:1px solid var(--bd);border-radius:8px;flex:0 0 auto" href="tel:${esc(m.tel)}">📞 Appeler</a><a class="g" style="padding:8px 12px;border:1px solid var(--bd);border-radius:8px;flex:0 0 auto" target="_blank" rel="noopener" href="https://wa.me/${wa(m.tel)}">💬 WhatsApp</a><button class="g" data-act="close">Fermer</button></div>
+  <h3>Historique des réunions</h3>${s.hist.slice().reverse().map(h=>`<div class="li"><span class="f">${esc(h.r.title||"Réunion")} <span class="mu">${fmtD(h.r.date)}</span></span><span class="tag ${h.p?"o":"r"}">${h.p?"Présent":"Absent"}</span></div>`).join("")||'<p class="mu">Aucune réunion.</p>'}
+  <h3>Historique des cotisations</h3>${s.ch.slice().reverse().map(h=>`<div class="li"><span class="f">${esc(h.c.title)} <span class="mu">${fmtD(h.c.date)}</span></span><span class="tag ${h.p>=h.c.amount?"o":"r"}">${DA(h.p)} / ${DA(h.c.amount)}</span></div>`).join("")||'<p class="mu">Aucune cotisation.</p>'}`);
+}
+function newMemberModal(){modal(`<h2 style="margin-top:0">Nouveau membre</h2><div class="row"><input id="en" placeholder="Nom"><input id="ep" placeholder="Prénom"></div><div class="row"><select id="es">${SECT.map(x=>`<option>${esc(x)}</option>`).join("")}</select><input id="et" placeholder="Téléphone" inputmode="tel"></div><div class="row"><label class="mu" style="flex:2">Membre depuis</label><input type="date" id="esn" value="${new Date().toISOString().slice(0,10)}"></div><div class="row"><button class="b" data-act="addm">Ajouter</button><button class="g" data-act="close">Annuler</button></div>`)}
+function meetModal(id){
+  const r=R.find(x=>x.id===id);if(!r)return;ui.mt=id;
+  const L=live().filter(m=>m.status!=="inactif"&&(!r.sector||m.sector===r.sector)).sort((a,b)=>(a.nom+a.prenom).localeCompare(b.nom+b.prenom));
+  const n=L.filter(m=>r.present&&r.present[m.id]).length;
+  modal(`<h2 style="margin-top:0">${esc(r.title||"Réunion")}</h2><p class="mu">${fmtD(r.date)} · ${esc(r.sector||"Tous secteurs")} · <b id="cnt">${n}/${L.length}</b> présents</p>
+  <div class="row"><input id="mq" placeholder="🔍 Rechercher" value="${esc(ui.mq)}"></div>
+  <div class="row"><button class="g" data-act="allp" ${canW?"":"disabled"}>Tout cocher</button><button class="g" data-act="nonep" ${canW?"":"disabled"}>Tout décocher</button>${r.sheetUrl?`<a class="g" style="padding:8px 12px;border:1px solid var(--bd);border-radius:8px;flex:0 0 auto;color:var(--tx)" target="_blank" rel="noopener" href="${esc(r.sheetUrl)}">📄 Feuille chefs</a><button class="g" data-act="cpl">🔗 Copier le lien</button>`:`<button class="g" data-act="mks" ${admin?"":"disabled"}>📄 Créer la feuille</button>`}<button class="g" data-act="delr" ${admin?"":"disabled"}>🗑 Supprimer</button><button class="g" data-act="close">Fermer</button></div>
+  <div id="ml">${meetList(r,L)}</div>`);
+}
+function meetList(r,L){const q=ui.mq.toLowerCase();return L.filter(m=>`${m.nom} ${m.prenom}`.toLowerCase().includes(q)).map(m=>`<label class="li"><input type="checkbox" data-p="${m.id}" ${r.present&&r.present[m.id]?"checked":""} ${canW?"":"disabled"}><span class="f">${esc(m.nom)} ${esc(m.prenom)} <span class="mu">· ${esc(m.sector)}</span></span></label>`).join("")||'<p class="mu">Aucun membre.</p>'}
+function cotModal(id){
+  const c=C.find(x=>x.id===id);if(!c)return;ui.ct=id;
+  const L=live().filter(m=>m.status!=="inactif").sort((a,b)=>(a.nom+a.prenom).localeCompare(b.nom+b.prenom));
+  const paid=L.filter(m=>(+(c.paid&&c.paid[m.id])||0)>=c.amount);
+  modal(`<h2 style="margin-top:0">${esc(c.title)}</h2><p class="mu" id="cs">${cotSum(c,L)}</p>
+  <div class="row"><input id="cq" placeholder="🔍 Rechercher" value="${esc(ui.mq)}"><label class="li" style="flex:0 0 auto;border:0"><input type="checkbox" id="cu" ${ui.cu?"checked":""}> Impayés seulement</label></div>
+  <div class="row"><button class="g" data-act="delc" ${admin?"":"disabled"}>🗑 Supprimer</button><button class="g" data-act="close">Fermer</button></div><div id="cl">${cotList(c,L)}</div>`);
+}
+function cotSum(c,L){const n=L.filter(m=>(+(c.paid&&c.paid[m.id])||0)>=c.amount).length;return `${fmtD(c.date)} · ${DA(c.amount)} / membre · Encaissé : <b>${DA(L.reduce((a,m)=>a+Math.min(+(c.paid&&c.paid[m.id])||0,c.amount),0))}</b> · ${n}/${L.length} payés`}
+function cotList(c,L){const q=ui.mq.toLowerCase();return L.filter(m=>`${m.nom} ${m.prenom}`.toLowerCase().includes(q)&&(!ui.cu||(+(c.paid&&c.paid[m.id])||0)<c.amount)).map(m=>{const p=+(c.paid&&c.paid[m.id])||0;return `<div class="li"><span class="f">${esc(m.nom)} ${esc(m.prenom)}<br><span class="tag ${p>=c.amount?"o":"r"}">${p>=c.amount?"Payé":p>0?"Partiel":"Impayé"}</span></span><input type="number" min="0" value="${p}" data-pay="${m.id}" ${canW?"":"disabled"}><button class="g" data-full="${m.id}" ${canW?"":"disabled"}>✔ Payé</button></div>`}).join("")||'<p class="mu">Aucun membre.</p>'}
+// ---- writes
+let Q=Promise.resolve();let pend=null;
+function toast(m){const d=document.createElement("div");d.textContent=m;d.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:#000;color:#fff;border:1px solid var(--red);padding:10px 16px;border-radius:10px;z-index:50;max-width:90%;text-align:center";document.body.appendChild(d);setTimeout(()=>d.remove(),3500)}
+function ask(msg,fn){pend=fn;$("#dlg").innerHTML=`<div class="ov" style="z-index:40;align-items:center" data-act="dno"><div class="md"><p style="margin-top:0"><b>${esc(msg)}</b></p><div class="row"><button class="b" data-act="dyes">Confirmer</button><button class="g" data-act="dno">Annuler</button></div></div></div>`}
+const W=f=>(Q=Q.then(async()=>{try{await Promise.race([f(),new Promise((_,j)=>setTimeout(()=>j({message:"délai dépassé, réessaie"}),15000))])}catch(e){toast("Action refusée ou impossible : "+(e.message||e.code))}}));
+const memData=()=>({nom:$("#en").value.trim(),prenom:$("#ep").value.trim(),sector:$("#es").value,tel:$("#et").value.trim(),since:$("#esn")?$("#esn").value:""});
+async function importCSV(txt){
+  const lines=txt.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);let n=0;
+  for(const l of lines){const p=l.split(/[;\t,]/).map(x=>x.trim());if(p.length<2||/^nom$/i.test(p[0]))continue;
+    const sc=SECT.find(s=>s.toLowerCase().replace(/[^a-z]/g,"")===(p[2]||"").toLowerCase().replace(/[^a-zé]/g,"").replace(/é/g,"e").replace(/ï/g,"i"))||SECT.find(s=>(p[2]||"").toLowerCase().includes(s.toLowerCase().split(" ")[0].slice(0,4)))||SECT[0];
+    await db.doc("members/"+uid()).set({nom:p[0],prenom:p[1],sector:sc,tel:p[3]||"",status:"actif",notes:"",since:new Date().toISOString().slice(0,10)});n++}
+  toast(n+" membres importés.");
+}
+async function save(name,data,type){if(dl)try{await dl.save({filename:name,data:new Blob([data],{type})})}catch(e){}else toast("Téléchargement indisponible ici.")}
+const csvEsc=v=>`"${String(v??"").replace(/"/g,'""')}"`;
+document.addEventListener("click",e=>{
+  const t=e.target.closest("[data-tab],[data-m],[data-r],[data-c],[data-act],[data-full]");if(!t)return;
+  if(t.dataset.tab){tab=t.dataset.tab;render();return}
+  if(t.dataset.full){const c=C.find(x=>x.id===ui.ct);W(()=>db.doc("cotisations/"+c.id).update({paid:{[t.dataset.full]:c.amount}}));return}
+  if(t.dataset.m&&!t.dataset.act&&!e.target.closest("a")){memberModal(t.dataset.m);return}
+  if(t.dataset.r){ui.mq="";meetModal(t.dataset.r);return}
+  if(t.dataset.c){ui.mq="";ui.cu=false;cotModal(t.dataset.c);return}
+  const a=t.dataset.act,id=t.dataset.id;
+  if(t.classList.contains("ov")&&e.target!==t)return;
+  if(a==="dno"){pend=null;$("#dlg").innerHTML=""}
+  else if(a==="dyes"){const f=pend;pend=null;$("#dlg").innerHTML="";if(f)f()}
+  else if(a==="close"){modal("")}
+  else if(a==="newm")newMemberModal();
+  else if(a==="addm"){const d=memData();if(!d.nom||!d.prenom)return toast("Nom et prénom requis.");W(async()=>{await db.doc("members/"+uid()).set({...d,status:"actif",notes:""});modal("")})}
+  else if(a==="savem"){const d=memData();W(async()=>{await db.doc("members/"+id).update({...d,status:$("#est").value,notes:$("#eno").value});modal("")})}
+  else if(a==="delm")ask("Envoyer ce membre à la corbeille ? (restaurable)",()=>W(async()=>{await db.doc("members/"+id).update({deleted:true});modal("")}));
+  else if(a==="restm")W(async()=>{await db.doc("members/"+id).update({deleted:false});modal("")});
+  else if(a==="addr"){const d=$("#rd").value;if(!d)return;{const id=uid(),r={date:d,title:$("#rt").value.trim(),sector:$("#rs").value,present:{}};W(async()=>{await db.doc("reunions/"+id).set(r);await mkSheet(id,r)})}}
+  else if(a==="allp"||a==="nonep"){const r=R.find(x=>x.id===ui.mt),L=live().filter(m=>m.status!=="inactif"&&(!r.sector||m.sector===r.sector)),p={};L.forEach(m=>p[m.id]=a==="allp");W(()=>db.doc("reunions/"+r.id).update({present:p}))}
+  else if(a==="mks"){const r=R.find(x=>x.id===ui.mt);W(()=>mkSheet(r.id,r))}
+  else if(a==="cpl"){const r=R.find(x=>x.id===ui.mt);navigator.clipboard.writeText(r.sheetUrl).then(()=>toast("Lien copié ✔"))}
+  else if(a==="login"){SB.auth.signInWithPassword({email:$("#lg").value.trim(),password:$("#lp").value}).then(({error})=>error?showLogin("Email ou mot de passe incorrect"):start())}
+  else if(a==="delr"){const rid=ui.mt;ask("Supprimer cette réunion et ses présences ?",()=>W(async()=>{await db.doc("reunions/"+rid).delete();modal("")}))}
+  else if(a==="addc"){const am=+$("#ca").value,ti=$("#ct").value.trim();if(!ti||!am)return toast("Motif et montant requis.");W(()=>db.doc("cotisations/"+uid()).set({date:$("#cd").value,title:ti,amount:am,paid:{}}))}
+  else if(a==="delc"){const cid=ui.ct;ask("Supprimer cette cotisation et ses paiements ?",()=>W(async()=>{await db.doc("cotisations/"+cid).delete();modal("")}))}
+  else if(a==="imp"){const f=$("#impf").files[0];W(async()=>importCSV(f?await f.text():$("#imp").value))}
+  else if(a==="csv")save("membres.csv","\ufeffNom;Prénom;Secteur;Téléphone;Statut;Absences;D'affilée;Impayés;Reste (DA)\n"+live().map(m=>{const s=stats(m);return [m.nom,m.prenom,m.sector,m.tel,m.status,s.miss,s.cur,s.unp,s.due].map(csvEsc).join(";")}).join("\n"),"text/csv");
+  else if(a==="unpcsv")save("impayes.csv","\ufeffNom;Prénom;Secteur;Téléphone;Impayés;Reste (DA)\n"+live().map(m=>({m,s:stats(m)})).filter(x=>x.s.unp).map(({m,s})=>[m.nom,m.prenom,m.sector,m.tel,s.unp,s.due].map(csvEsc).join(";")).join("\n"),"text/csv");
+  else if(a==="bk")save("sauvegarde-"+new Date().toISOString().slice(0,10)+".json",JSON.stringify({membres:M,reunions:R,cotisations:C,parametres:S},null,1),"application/json");
+});
+document.addEventListener("input",e=>{
+  const t=e.target;
+  if(t.id==="q"){ui.q=t.value;const p=t.selectionStart;render();const n=$("#q");n.focus();n.setSelectionRange(p,p)}
+  else if(t.id==="mq"){ui.mq=t.value;const r=R.find(x=>x.id===ui.mt);const L=live().filter(m=>m.status!=="inactif"&&(!r.sector||m.sector===r.sector));$("#ml").innerHTML=meetList(r,L)}
+  else if(t.id==="cq"){ui.mq=t.value;const c=C.find(x=>x.id===ui.ct);$("#cl").innerHTML=cotList(c,live().filter(m=>m.status!=="inactif"))}
+});
+document.addEventListener("change",e=>{
+  const t=e.target;
+  if(t.id==="fs"){ui.sec=t.value;render()}else if(t.id==="ff"){ui.flt=t.value;render()}
+  else if(t.dataset.p){W(()=>db.doc("reunions/"+ui.mt).update({present:{[t.dataset.p]:t.checked}}))}
+  else if(t.dataset.pay){W(()=>db.doc("cotisations/"+ui.ct).update({paid:{[t.dataset.pay]:Math.max(0,+t.value||0)}}))}
+  else if(t.id==="cu"){ui.cu=t.checked;const c=C.find(x=>x.id===ui.ct);$("#cl").innerHTML=cotList(c,live().filter(m=>m.status!=="inactif"))}
+  else if(t.id==="thr"){W(()=>db.doc("parametres/general").set({threshold:Math.max(1,+t.value||3)}))}
+});
+$("#theme").onclick=()=>{const d=document.documentElement;const dark=d.dataset.theme?d.dataset.theme==="dark":matchMedia("(prefers-color-scheme:dark)").matches;d.dataset.theme=dark?"light":"dark"};
+// ---- boot
+function refresh(){render();if(ui.mt&&$("#modal").innerHTML){const r=R.find(x=>x.id===ui.mt);if(r){const L=live().filter(m=>m.status!=="inactif"&&(!r.sector||m.sector===r.sector));const ml=$("#ml");if(ml){ml.innerHTML=meetList(r,L);$("#cnt").textContent=L.filter(m=>r.present&&r.present[m.id]).length+"/"+L.length}}}
+  if(ui.ct&&$("#modal").innerHTML){const c=C.find(x=>x.id===ui.ct);const cl=$("#cl");const ae=document.activeElement;const typing=ae&&ae.dataset&&ae.dataset.pay&&(+ae.value!==(+(c&&c.paid&&c.paid[ae.dataset.pay])||0));if(c&&cl&&!typing){const A=live().filter(m=>m.status!=="inactif");cl.innerHTML=cotList(c,A);const cs=$("#cs");if(cs)cs.innerHTML=cotSum(c,A)}}}
+async function start(){
+  try{
+    const pr=await SB.from("profiles").select("role").maybeSingle();role=pr.data&&pr.data.role;
+    if(!role){$("#app").innerHTML='<div class="card"><h2>Accès non autorisé</h2><p>Ton compte n’a pas encore de rôle. Demande à l’administrateur.</p></div>';return}
+    const u=await claude.use("user");dl=await claude.use("downloads");db=await claude.use("db");
+    if(!db||!u){$("#app").innerHTML='<div class="card"><h2>Connexion requise</h2><p>Ouvre cette page connecté à ton compte Claude (ou via l’invitation du propriétaire) pour accéder aux données.</p></div>';return}
+    admin=(await u.isOwner())||(await u.canEdit());canW=admin||((await u.can("data.write"))!==false);
+    $("#who").textContent=admin?"Admin":canW?"Contributeur":"Lecteur";
+    const sub=(c,f)=>db.collection(c).onSnapshot(s=>{f(s.docs.map(d=>({id:d.id,...d.data()})));refresh()},err=>{$("#app").innerHTML='<div class="card"><p>Erreur de chargement des données.</p></div>'});
+    sub("members",x=>M=x);sub("reunions",x=>R=x);sub("cotisations",x=>C=x);
+    db.collection("parametres").onSnapshot(s=>{s.docs.forEach(d=>{if(d.id==="general"){S={...S,...d.data()}}});refresh()},()=>{});
+  }catch(e){$("#app").innerHTML='<div class="card"><p>Impossible de démarrer : '+esc(e.message)+'</p></div>'}
+}
+function showLogin(msg){$("#nav").innerHTML="";$("#app").innerHTML=`<div class="card" style="max-width:380px;margin:40px auto"><h2>Connexion</h2><div class="row"><input id="lg" type="email" placeholder="Email" autocomplete="username"></div><div class="row"><input id="lp" type="password" placeholder="Mot de passe" autocomplete="current-password"></div><button class="b" data-act="login">Se connecter</button><p class="mu">${esc(msg||"")}</p></div>`}
+$("#out").onclick=()=>SB.auth.signOut().then(()=>location.reload());
+SB.auth.getSession().then(({data})=>data.session?start():showLogin());
+</script>
+</body>
+</html>
