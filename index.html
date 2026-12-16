@@ -52,7 +52,7 @@ const SUPABASE_URL="https://oyzzxbvxwdrdetkrbhab.supabase.co",SUPABASE_KEY="sb_p
 // ====== Couche Supabase (même interface que l'ancienne base) ======
 const SB=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);let role=null;const subs={};
 const mkDoc=(c,i)=>({
- async set(d){const{error}=await SB.from("docs").upsert({collection:c,id:i,data:d,updated_at:new Date().toISOString()});if(error)throw error},
+ async set(d){const{error}=c==="ops"?await SB.from("docs").insert({collection:c,id:i,data:d}):await SB.from("docs").upsert({collection:c,id:i,data:d,updated_at:new Date().toISOString()});if(error)throw error},
  async update(p){const{error}=await SB.rpc("merge_doc",{p_col:c,p_id:i,p_patch:p});if(error)throw error},
  async delete(){const{error}=await SB.from("docs").delete().eq("collection",c).eq("id",i);if(error)throw error}});
 let chan=null;
@@ -64,6 +64,45 @@ window.claude={use:async n=>n==="db"?dbShim:n==="downloads"?{save:async({filenam
 async function mkSheet(id,r){if(!SHEETS_URL)return toast("Feuille Google non configurée (SHEETS_URL).");toast("Création de la feuille Google…");
  const{data}=await SB.auth.getSession();const res=await fetch(SHEETS_URL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({jwt:data.session.access_token,id,title:r.title,date:r.date,sector:r.sector})});
  const j=await res.json();if(!j.url)throw new Error(j.error||"échec");await db.doc("reunions/"+id).update({sheetUrl:j.url});toast(j.warn?"Feuille créée mais : "+j.warn:"Feuille créée ✔")}
+let OPS=[],PRJ=[],money="none",propose=false,sub_="res",myId="",myEmail="";
+const CATS=["Peinture","Tissu","Transport","Tenue","Autre"],TAILLES=["XS","S","M","L","XL","XXL"],CAISSE="Caisse (Abdou)",today=()=>new Date().toISOString().slice(0,10);
+const okO=()=>OPS.filter(o=>o.status==="ok"),pendN=()=>OPS.filter(o=>o.status==="pending").length,sumO=(a,t)=>a.filter(o=>o.type===t).reduce((s,o)=>s+(+o.amount||0),0);
+function holders(){const h={[CAISSE]:0};okO().forEach(o=>{const a=+o.amount||0;if(o.type==="in")h[o.holder]=(h[o.holder]||0)+a;else if(o.type==="out"){const f=o.from||CAISSE;h[f]=(h[f]||0)-a}else{h[o.from]=(h[o.from]||0)-a;h[o.to]=(h[o.to]||0)+a}});return h}
+function pstats(p){const a=okO().filter(o=>o.project===p.id),i=sumO(a,"in"),x=sumO(a,"out");return{i,x,b:i-x,left:Math.max(0,(+p.cost||0)-x)}}
+const mname=k=>{const m=M.find(x=>x.id===k);return m?m.nom+" "+m.prenom:"?"};
+function tgOpen(m,txt){if(navigator.clipboard)navigator.clipboard.writeText(txt);toast("Message copié : colle-le dans Telegram");window.open("https://t.me/+"+wa(m.tel),"_blank")}
+function remText(m){const s=stats(m),L=[];s.ch.filter(h=>h.p<h.c.amount).forEach(h=>L.push(`• ${h.c.title} : ${DA(h.c.amount-h.p)}`));PRJ.forEach(p=>{const o=(p.orders||{})[m.id];if(o){const r=(+o.q||1)*(+p.price||0)-(+o.p||0);if(r>0)L.push(`• ${p.name}${o.t?" (taille "+o.t+")":""} : ${DA(r)}`)}});return L.length?`Salam ${m.prenom}, petit rappel, il te reste à payer :\n${L.join("\n")}\nMerci de passer régler dès que possible 🙏`:null}
+const sel=(c,a,v)=>`<select class="${c}">${a.map(x=>`<option ${x===v?"selected":""}>${x}</option>`).join("")}</select>`;
+function argent(){const t=[["res","Résumé"],["ops","Opérations"+(pendN()?` (${pendN()})`:"")],["prj","Projets"]];if(admin)t.push(["adm","Admin"]);
+ return `<div class="row np">${t.map(([k,l])=>`<button class="${sub_===k?"b":"g"}" data-sub="${k}">${l}</button>`).join("")}</div>`+({res:resume,ops:opsView,prj:prjView,adm:()=>'<div id="admx" class="mu">Chargement…</div>'}[sub_]||resume)()}
+function resume(){const h=holders(),o=okO(),ti=sumO(o,"in"),to=sumO(o,"out"),route=Object.entries(h).filter(([k])=>k!==CAISSE).reduce((s,[,v])=>s+v,0);
+ return `<div class="grid"><div class="kpi"><b>${DA(h[CAISSE])}</b><span>En caisse</span></div><div class="kpi"><b>${DA(route)}</b><span>Chez les collecteurs (pas encore en caisse)</span></div><div class="kpi"><b>${DA(ti)}</b><span>Entrées</span></div><div class="kpi"><b>${DA(to)}</b><span>Sorties</span></div><div class="kpi"><b>${DA(ti-to)}</b><span>Bénéfice global</span></div><div class="kpi"><b>${pendN()}</b><span>À confirmer</span></div></div>
+ <div class="card tw"><h2>Qui détient quoi</h2><table><tr><th>Détenteur</th><th>Montant</th></tr>${Object.entries(h).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${esc(k)}</td><td><b>${DA(v)}</b> ${k!==CAISSE&&v>0?'<span class="tag w">pas en caisse</span>':""}</td></tr>`).join("")}</table></div>
+ <div class="card tw"><h2>Par projet</h2><table><tr><th>Projet</th><th>Entrées</th><th>Sorties</th><th>Bénéfice</th><th>Reste à payer</th></tr>${PRJ.map(p=>{const s=pstats(p);return `<tr class="cl" data-pj="${p.id}"><td><b>${esc(p.name)}</b> <span class="tag">${esc(p.type)}</span></td><td>${DA(s.i)}</td><td>${DA(s.x)}</td><td><span class="tag ${s.b>=0?"o":"r"}">${DA(s.b)}</span></td><td>${p.cost?DA(s.left):"–"}</td></tr>`}).join("")||'<tr><td class="mu">Aucun projet.</td></tr>'}</table></div>`}
+function opsView(){const L=[...OPS].sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id));
+ return `<div class="card np"><button class="b" data-act="newop" ${admin||propose?"":"disabled"}>${admin?"+ Opération":"+ Proposer une opération"}</button></div><div class="card tw"><h2>${L.length} opérations</h2><table><tr><th>Date</th><th>Type</th><th>Montant</th><th>Détail</th><th>De → vers</th><th>Statut</th><th></th></tr>${L.map(o=>{const p=PRJ.find(x=>x.id===o.project);return `<tr class="cl" data-op="${o.id}"><td>${fmtD(o.date)}</td><td>${{in:"⬇ Entrée",out:"⬆ Sortie",tr:"⇄ Transfert"}[o.type]}</td><td><b>${DA(o.amount)}</b></td><td>${esc(p?p.name:"")} ${esc(o.label||"")}${o.cat?` <span class="tag">${esc(o.cat)}</span>`:""}</td><td>${esc(o.type==="in"?o.holder:o.type==="out"?o.from||CAISSE:o.from+" → "+o.to)}</td><td><span class="tag ${o.status==="ok"?"o":o.status==="void"?"r":"w"}">${{ok:"Confirmée",pending:"À confirmer",void:"Annulée"}[o.status]}</span></td><td>${admin&&o.status==="pending"?`<button class="b" data-act="opok" data-id="${o.id}">✔</button>`:""}</td></tr>`}).join("")}</table></div>`}
+function prjView(){return `<div class="card np"><button class="b" data-act="newpj" ${admin?"":"disabled"}>+ Projet / produit</button></div><div class="card tw"><h2>Projets</h2><table><tr><th>Projet</th><th>Type</th><th>Bénéfice</th></tr>${PRJ.map(p=>`<tr class="cl" data-pj="${p.id}"><td><b>${esc(p.name)}</b></td><td>${esc(p.type)}</td><td>${DA(pstats(p).b)}</td></tr>`).join("")}</table></div>`}
+function opModal(id){const o=id?OPS.find(x=>x.id===id):{type:"in",date:today(),amount:"",label:"",project:"",holder:"",from:"",to:"",cat:""};if(!o)return;ui.op=id||null;const ro=id&&!admin;
+ modal(`<h2 style="margin-top:0">${id?"Opération":admin?"Nouvelle opération":"Proposer une opération"}</h2><datalist id="hl">${Object.keys(holders()).map(h=>`<option value="${esc(h)}">`).join("")}</datalist>
+ <div class="row"><select id="ot" ${id?"disabled":""}>${[["in","⬇ Entrée"],["out","⬆ Sortie"],["tr","⇄ Transfert"]].map(([k,l])=>`<option value="${k}" ${o.type===k?"selected":""}>${l}</option>`).join("")}</select><input id="od" type="date" value="${esc(o.date)}"><input id="oa" type="number" min="0" placeholder="Montant (DA)" value="${esc(o.amount)}"></div>
+ <div class="row"><select id="op"><option value="">— Projet —</option>${PRJ.map(p=>`<option value="${p.id}" ${o.project===p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select><select id="oc"><option value="">Catégorie (sorties)</option>${CATS.map(c=>`<option ${o.cat===c?"selected":""}>${c}</option>`).join("")}</select></div>
+ <div class="row"><input id="oh" list="hl" placeholder="Entrée : qui a l’argent ? · Sortie/transfert : de qui ?" value="${esc(o.type==="in"?o.holder:o.from)}"><input id="oto" list="hl" placeholder="Transfert : vers qui ?" value="${esc(o.to)}"></div>
+ <input id="ol" placeholder="Détail" value="${esc(o.label)}" style="margin-bottom:10px">${id&&admin?'<input id="or" placeholder="Raison de la modification (obligatoire)" style="margin-bottom:10px">':""}
+ <div class="row"><button class="b" data-act="saveop" ${ro?"disabled":""}>${admin?"Enregistrer":"Envoyer la proposition"}</button>${id&&admin&&o.status!=="void"?'<button class="g" data-act="voidop">Annuler l’opération</button>':""}<button class="g" data-act="close">Fermer</button></div>`)}
+const opForm=()=>{const type=ui.op?OPS.find(x=>x.id===ui.op).type:$("#ot").value,h=$("#oh").value.trim();return{type,date:$("#od").value,amount:+$("#oa").value,project:$("#op").value,cat:$("#oc").value,label:$("#ol").value.trim(),holder:type==="in"?h:"",from:type==="in"?"":h||CAISSE,to:type==="tr"?$("#oto").value.trim():""}};
+const mEdit=(c,id,p,r)=>SB.rpc("money_edit",{p_col:c,p_id:id,p_patch:p,p_reason:r}).then(({error})=>{if(error)throw error});
+function prjModal(id){const p=id?PRJ.find(x=>x.id===id):{name:"",type:"Produit",date:today(),cost:"",price:"",sizes:true};if(!p)return;ui.pj=id||null;const st=id?pstats(p):null,ord=Object.entries(p.orders||{}),rec={};
+ ord.forEach(([k,v])=>{const t=v.t||"?";rec[t]=(rec[t]||0)+(+v.q||1)});
+ modal(`<h2 style="margin-top:0">${id?esc(p.name):"Nouveau projet"}</h2><datalist id="hl">${Object.keys(holders()).map(h=>`<option value="${esc(h)}">`).join("")}</datalist>${st?`<div class="grid"><div class="kpi"><b>${DA(st.i)}</b><span>Entrées</span></div><div class="kpi"><b>${DA(st.x)}</b><span>Sorties</span></div><div class="kpi"><b>${DA(st.b)}</b><span>Bénéfice</span></div><div class="kpi"><b>${DA(st.left)}</b><span>Reste à payer</span></div></div>`:""}
+ <div class="row"><input id="pn" placeholder="Nom (ex. Sweat 2026)" value="${esc(p.name)}"><select id="pt">${["Produit","Vente","Événement","Cotisation","Transport","Autre"].map(x=>`<option ${p.type===x?"selected":""}>${x}</option>`).join("")}</select><input id="pd" type="date" value="${esc(p.date)}"></div>
+ <div class="row"><input id="pc" type="number" placeholder="Coût prévu (DA)" value="${esc(p.cost)}"><input id="pu" type="number" placeholder="Prix unitaire (DA)" value="${esc(p.price)}"><label class="li" style="border:0"><input type="checkbox" id="ps" ${p.sizes?"checked":""}> Tailles</label></div>${id&&admin?'<input id="pr" placeholder="Raison de la modification (obligatoire)" style="margin-bottom:10px">':""}
+ <div class="row"><button class="b" data-act="savepj" ${admin?"":"disabled"}>Enregistrer</button><button class="g" data-act="close">Fermer</button></div>
+ ${id&&p.price?`<h3>Commandes (${ord.length}) ${Object.entries(rec).map(([t,n])=>`<span class="tag">${esc(t)}×${n}</span>`).join(" ")}</h3>${admin?`<datalist id="ml">${live().map(m=>`<option value="${esc(m.nom+" "+m.prenom)}">`).join("")}</datalist><div class="row"><input id="om" list="ml" placeholder="Membre"><select id="otl">${TAILLES.map(t=>`<option>${t}</option>`).join("")}</select><input id="oq" type="number" min="1" value="1"><button class="b" data-act="addord">+ Commande</button></div>`:""}
+ ${ord.map(([k,v])=>{const tot=(+v.q||1)*(+p.price||0),rest=tot-(+v.p||0);return `<div class="li"><span class="f">${esc(mname(k))} <span class="tag">${esc(v.t||"")}×${v.q||1}</span><br><span class="tag ${rest<=0?"o":"r"}">${rest<=0?"Payé":"Reste "+DA(rest)}</span></span>${admin?`<input type="number" min="0" id="pay-${k}" value="${rest>0?rest:""}" style="width:90px"><input list="hl" id="ph-${k}" placeholder="Qui encaisse" style="width:120px"><button class="b" data-act="pay" data-id="${k}">Encaisser</button><button class="g" data-act="rcp" data-id="${k}">🧾</button>`:""}</div>`}).join("")}`:""}`)}
+async function loadAdm(){const[u,l]=await Promise.all([SB.rpc("list_users"),SB.from("logs").select("*").order("at",{ascending:false}).limit(150)]);const el=$("#admx");if(!el)return;
+ const row=(x)=>`<tr data-e="${esc(x.email||"")}"><td>${x.email?esc(x.email):'<input class="ne" placeholder="email du compte">'}</td><td>${sel("sr",["admin","contrib","viewer","money"],x.role)}</td><td>${sel("sm",["none","own","all"],x.money)}</td><td><input type="checkbox" class="pp" ${x.propose?"checked":""}></td><td><button class="b" data-act="su">${x.email?"OK":"Ajouter"}</button></td></tr>`;
+ el.innerHTML=`<div class="card tw"><h2>Utilisateurs et droits</h2><p class="mu">Crée d’abord le compte dans Supabase (Authentication > Users), puis donne ses droits ici.<br>Membres : admin = tout · contrib = présences et cotisations · viewer = lecture · money = aucun accès aux membres.<br>Argent : none = rien · own = voit ses propositions · all = voit tout. Case « Propose » = peut proposer des opérations.</p><table><tr><th>Email</th><th>Membres</th><th>Argent</th><th>Propose</th><th></th></tr>${(u.data||[]).map(row).join("")}${row({role:"viewer",money:"none"})}</table></div>
+ <div class="card tw"><h2>Journal (150 derniers)</h2><table><tr><th>Date</th><th>Qui</th><th>Action</th><th>Raison</th><th>Détail</th></tr>${(l.data||[]).map(g=>`<tr><td>${new Date(g.at).toLocaleString("fr-FR")}</td><td>${esc(g.email||"")}</td><td>${esc(g.action)} · ${esc(g.collection)}</td><td>${esc(g.reason||"")}</td><td><details><summary>voir</summary><pre style="white-space:pre-wrap;max-width:420px">${esc(JSON.stringify({avant:g.old,apres:g.new},null,1))}</pre></details></td></tr>`).join("")}</table></div>`}
 const SECT=["Dely Ibrahim","Ben Aknoun","Saïd Hamdine"];
 let M=[],R=[],C=[],S={threshold:3},tab="dash",db=null,admin=false,canW=false,dl=null,ui={q:"",sec:"",flt:"",mt:null,ct:null,mq:"",msec:"",cu:false};
 const $=s=>document.querySelector(s);
@@ -87,8 +126,10 @@ function stats(m){
 const r_p=(r,m)=>!!(r.present&&r.present[m.id]);
 // ---- render
 function render(){
-  $("#nav").innerHTML=[["dash","Tableau de bord"],["mem","Membres"],["mee","Réunions"],["cot","Cotisations"],["set","Outils"]].map(([k,l])=>`<button class="${tab===k?"on":""}" data-tab="${k}">${l}</button>`).join("");
-  const v={dash,mem,mee,cot,set:tools}[tab]();$("#app").innerHTML=v;
+  const T=[];if(role!=="money")T.push(["dash","Tableau de bord"],["mem","Membres"],["mee","Réunions"],["cot","Cotisations"]);if(admin||money!=="none")T.push(["arg","Argent"+(admin&&pendN()?" ("+pendN()+")":"")]);if(role!=="money")T.push(["set","Outils"]);
+  if(!T.some(x=>x[0]===tab))tab=T[0][0];
+  $("#nav").innerHTML=T.map(([k,l])=>`<button class="${tab===k?"on":""}" data-tab="${k}">${l}</button>`).join("");
+  $("#app").innerHTML=({dash,mem,mee,cot,set:tools,arg:argent}[tab])();if(tab==="arg"&&sub_==="adm")loadAdm();
 }
 function dash(){
   const L=live(),act=L.filter(m=>m.status!=="inactif"),st=L.map(m=>({m,s:stats(m)}));
@@ -114,7 +155,7 @@ function mem(){
   rows.sort((a,b)=>(a.m.nom+a.m.prenom).localeCompare(b.m.nom+b.m.prenom));
   return `<div class="card np"><div class="row"><input id="q" placeholder="🔍 Rechercher nom, prénom, téléphone" value="${esc(ui.q)}"><select id="fs"><option value="">Tous secteurs</option>${SECT.map(s=>`<option ${ui.sec===s?"selected":""}>${esc(s)}</option>`).join("")}</select><select id="ff">${[["","Tous"],["act","Actifs"],["ina","Inactifs"],["alert","En alerte"],["unp","Avec impayés"],["abs","Absents récurrents"],["trash","🗑 Corbeille"]].map(([k,l])=>`<option value="${k}" ${ui.flt===k?"selected":""}>${l}</option>`).join("")}</select></div>
   <div class="row"><button class="b" data-act="newm" ${admin?"":"disabled"}>+ Ajouter un membre</button><button class="g" data-act="csv">⬇ Export CSV</button></div></div>
-  <div class="card tw"><h2>${rows.length} membre${rows.length>1?"s":""}</h2><table><tr><th>Nom</th><th>Secteur</th><th>Téléphone</th><th>Abs.</th><th>D’affilée</th><th>Impayés</th><th class="np"></th></tr>${rows.map(({m,s})=>`<tr class="cl" data-m="${m.id}"><td><b>${esc(m.nom)}</b> ${esc(m.prenom)} ${m.status==="inactif"?'<span class="tag">inactif</span>':""}${s.alert?' <span class="tag r">!</span>':""}</td><td>${esc(m.sector)}</td><td>${esc(m.tel)}</td><td>${s.miss}</td><td>${s.cur}</td><td>${s.unp?DA(s.due):"–"}</td><td class="np"><a href="tel:${esc(m.tel)}" onclick="event.stopPropagation()">📞</a> <a href="https://wa.me/${wa(m.tel)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">💬</a></td></tr>`).join("")}</table></div>`;
+  <div class="card tw"><h2>${rows.length} membre${rows.length>1?"s":""}</h2><table><tr><th>Nom</th><th>Secteur</th><th>Téléphone</th><th>Abs.</th><th>D’affilée</th><th>Impayés</th><th class="np"></th></tr>${rows.map(({m,s})=>`<tr class="cl" data-m="${m.id}"><td><b>${esc(m.nom)}</b> ${esc(m.prenom)} ${m.status==="inactif"?'<span class="tag">inactif</span>':""}${s.alert?' <span class="tag r">!</span>':""}</td><td>${esc(m.sector)}</td><td>${esc(m.tel)}</td><td>${s.miss}</td><td>${s.cur}</td><td>${s.unp?DA(s.due):"–"}</td><td class="np"><a href="tel:${esc(m.tel)}" onclick="event.stopPropagation()">📞</a> <a href="https://t.me/+${wa(m.tel)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">✈</a></td></tr>`).join("")}</table></div>`;
 }
 function mee(){
   const L=[...R].sort((a,b)=>b.date.localeCompare(a.date));
@@ -143,7 +184,7 @@ function memberModal(id){
   <div class="row" style="margin-top:12px"><input id="en" value="${esc(m.nom)}" placeholder="Nom"><input id="ep" value="${esc(m.prenom)}" placeholder="Prénom"></div>
   <div class="row"><select id="es">${SECT.map(x=>`<option ${m.sector===x?"selected":""}>${esc(x)}</option>`).join("")}</select><input id="et" value="${esc(m.tel)}" placeholder="Téléphone" inputmode="tel"><select id="est"><option value="actif">Actif</option><option value="inactif" ${m.status==="inactif"?"selected":""}>Inactif</option></select></div>
   <div class="row"><label class="mu" style="flex:2">Membre depuis (vide = depuis toujours)</label><input type="date" id="esn" value="${esc(m.since||"")}"></div><textarea id="eno" rows="2" placeholder="Notes">${esc(m.notes)}</textarea>
-  <div class="row" style="margin-top:8px"><button class="b" data-act="savem" data-id="${id}" ${admin?"":"disabled"}>Enregistrer</button>${m.deleted?`<button class="g" data-act="restm" data-id="${id}" ${admin?"":"disabled"}>Restaurer</button>`:`<button class="g" data-act="delm" data-id="${id}" ${admin?"":"disabled"}>🗑 Supprimer</button>`}<a class="g" style="padding:8px 12px;border:1px solid var(--bd);border-radius:8px;flex:0 0 auto" href="tel:${esc(m.tel)}">📞 Appeler</a><a class="g" style="padding:8px 12px;border:1px solid var(--bd);border-radius:8px;flex:0 0 auto" target="_blank" rel="noopener" href="https://wa.me/${wa(m.tel)}">💬 WhatsApp</a><button class="g" data-act="close">Fermer</button></div>
+  <div class="row" style="margin-top:8px"><button class="b" data-act="savem" data-id="${id}" ${admin?"":"disabled"}>Enregistrer</button>${m.deleted?`<button class="g" data-act="restm" data-id="${id}" ${admin?"":"disabled"}>Restaurer</button>`:`<button class="g" data-act="delm" data-id="${id}" ${admin?"":"disabled"}>🗑 Supprimer</button>`}<a class="g" style="padding:8px 12px;border:1px solid var(--bd);border-radius:8px;flex:0 0 auto" href="tel:${esc(m.tel)}">📞 Appeler</a><a class="g" style="padding:8px 12px;border:1px solid var(--bd);border-radius:8px;flex:0 0 auto" target="_blank" rel="noopener" href="https://t.me/+${wa(m.tel)}">✈ Telegram</a><button class="g" data-act="rem" data-id="${id}">🔔 Rappel Telegram</button><button class="g" data-act="close">Fermer</button></div>
   <h3>Historique des réunions</h3>${s.hist.slice().reverse().map(h=>`<div class="li"><span class="f">${esc(h.r.title||"Réunion")} <span class="mu">${fmtD(h.r.date)}</span></span><span class="tag ${h.p?"o":"r"}">${h.p?"Présent":"Absent"}</span></div>`).join("")||'<p class="mu">Aucune réunion.</p>'}
   <h3>Historique des cotisations</h3>${s.ch.slice().reverse().map(h=>`<div class="li"><span class="f">${esc(h.c.title)} <span class="mu">${fmtD(h.c.date)}</span></span><span class="tag ${h.p>=h.c.amount?"o":"r"}">${DA(h.p)} / ${DA(h.c.amount)}</span></div>`).join("")||'<p class="mu">Aucune cotisation.</p>'}`);
 }
@@ -171,7 +212,7 @@ function cotList(c,L){const q=ui.mq.toLowerCase();return L.filter(m=>`${m.nom} $
 // ---- writes
 let Q=Promise.resolve();let pend=null;
 function toast(m){const d=document.createElement("div");d.textContent=m;d.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:#000;color:#fff;border:1px solid var(--red);padding:10px 16px;border-radius:10px;z-index:50;max-width:90%;text-align:center";document.body.appendChild(d);setTimeout(()=>d.remove(),7000)}
-function ask(msg,fn){pend=fn;$("#dlg").innerHTML=`<div class="ov" style="z-index:40;align-items:center" data-act="dno"><div class="md"><p style="margin-top:0"><b>${esc(msg)}</b></p><div class="row"><button class="b" data-act="dyes">Confirmer</button><button class="g" data-act="dno">Annuler</button></div></div></div>`}
+function ask(msg,fn,r){pend={fn,r};$("#dlg").innerHTML=`<div class="ov" style="z-index:40;align-items:center" data-act="dno"><div class="md"><p style="margin-top:0"><b>${esc(msg)}</b></p>${r?'<input id="rr" placeholder="Raison (obligatoire)" style="margin-bottom:10px">':""}<div class="row"><button class="b" data-act="dyes">Confirmer</button><button class="g" data-act="dno">Annuler</button></div></div></div>`}
 const W=f=>(Q=Q.then(async()=>{try{await Promise.race([f(),new Promise((_,j)=>setTimeout(()=>j({message:"délai dépassé, réessaie"}),15000))])}catch(e){toast("Action refusée ou impossible : "+(e.message||e.code))}}));
 const memData=()=>({nom:$("#en").value.trim(),prenom:$("#ep").value.trim(),sector:$("#es").value,tel:$("#et").value.trim(),since:$("#esn")?$("#esn").value:""});
 async function importCSV(txt){
@@ -184,8 +225,11 @@ async function importCSV(txt){
 async function save(name,data,type){if(dl)try{await dl.save({filename:name,data:new Blob([data],{type})})}catch(e){}else toast("Téléchargement indisponible ici.")}
 const csvEsc=v=>`"${String(v??"").replace(/"/g,'""')}"`;
 document.addEventListener("click",e=>{
-  const t=e.target.closest("[data-tab],[data-m],[data-r],[data-c],[data-act],[data-full]");if(!t)return;
+  const t=e.target.closest("[data-tab],[data-m],[data-r],[data-c],[data-act],[data-full],[data-sub],[data-op],[data-pj]");if(!t)return;
   if(t.dataset.tab){tab=t.dataset.tab;render();return}
+  if(t.dataset.sub){sub_=t.dataset.sub;render();return}
+  if(t.dataset.op&&!t.dataset.act){opModal(t.dataset.op);return}
+  if(t.dataset.pj&&!t.dataset.act){prjModal(t.dataset.pj);return}
   if(t.dataset.full){const c=C.find(x=>x.id===ui.ct);W(()=>db.doc("cotisations/"+c.id).update({paid:{[t.dataset.full]:c.amount}}));return}
   if(t.dataset.m&&!t.dataset.act&&!e.target.closest("a")){memberModal(t.dataset.m);return}
   if(t.dataset.r){ui.mq="";meetModal(t.dataset.r);return}
@@ -193,8 +237,23 @@ document.addEventListener("click",e=>{
   const a=t.dataset.act,id=t.dataset.id;
   if(t.classList.contains("ov")&&e.target!==t)return;
   if(a==="dno"){pend=null;$("#dlg").innerHTML=""}
-  else if(a==="dyes"){const f=pend;pend=null;$("#dlg").innerHTML="";if(f)f()}
+  else if(a==="dyes"){const p=pend;let v="";if(p.r){v=$("#rr").value.trim();if(!v)return toast("La raison est obligatoire.")}pend=null;$("#dlg").innerHTML="";p.fn(v)}
   else if(a==="close"){modal("")}
+  else if(a==="newop")opModal();
+  else if(a==="opok")W(()=>mEdit("ops",id,{status:"ok"},"Confirmation"));
+  else if(a==="saveop"){const f=opForm();if(!(f.amount>0))return toast("Montant invalide.");if(f.type==="in"&&!f.holder)return toast("Indique qui détient l’argent.");if(f.type==="tr"&&!f.to)return toast("Indique le destinataire.");
+    if(!ui.op)W(async()=>{await db.doc("ops/"+uid()).set({...f,status:admin?"ok":"pending",by:myId,byName:myEmail});modal("");toast(admin?"Opération enregistrée ✔":"Proposition envoyée ✔")});
+    else{const r=$("#or").value.trim();if(!r)return toast("La raison de la modification est obligatoire.");W(async()=>{await mEdit("ops",ui.op,f,r);modal("");toast("Modifiée ✔ (journalisé)")})}}
+  else if(a==="voidop"){const oid=ui.op;ask("Annuler cette opération ? Elle reste visible dans l’historique.",r=>W(async()=>{await mEdit("ops",oid,{status:"void"},r);modal("")}),true)}
+  else if(a==="newpj")prjModal();
+  else if(a==="savepj"){const d={name:$("#pn").value.trim(),type:$("#pt").value,date:$("#pd").value,cost:+$("#pc").value||0,price:+$("#pu").value||0,sizes:$("#ps").checked};if(!d.name)return toast("Nom requis.");
+    if(!ui.pj)W(async()=>{await db.doc("projects/"+uid()).set({...d,orders:{}});modal("")});else{const r=$("#pr").value.trim();if(!r)return toast("La raison de la modification est obligatoire.");W(async()=>{await mEdit("projects",ui.pj,d,r);toast("Modifié ✔ (journalisé)")})}}
+  else if(a==="addord"){const m=live().find(x=>x.nom+" "+x.prenom===$("#om").value);if(!m)return toast("Choisis un membre dans la liste.");W(()=>db.doc("projects/"+ui.pj).update({orders:{[m.id]:{t:$("#otl").value,q:+$("#oq").value||1,p:(((PRJ.find(x=>x.id===ui.pj)||{}).orders||{})[m.id]||{}).p||0}}}))}
+  else if(a==="pay"){const p=PRJ.find(x=>x.id===ui.pj),k=id,am=+$("#pay-"+k).value,h=$("#ph-"+k).value.trim()||CAISSE;if(!(am>0))return toast("Montant invalide.");
+    W(async()=>{const o=p.orders[k]||{};await db.doc("projects/"+p.id).update({orders:{[k]:{p:(+o.p||0)+am}}});await db.doc("ops/"+uid()).set({type:"in",date:today(),amount:am,project:p.id,holder:h,label:"Paiement "+mname(k)+(o.t?" ("+o.t+")":""),status:"ok",by:myId,byName:myEmail,member:k});toast("Encaissé ✔")})}
+  else if(a==="rcp"){const p=PRJ.find(x=>x.id===ui.pj),o=p.orders[id],m=M.find(x=>x.id===id),tot=(+o.q||1)*(+p.price||0),rest=tot-(+o.p||0);tgOpen(m,`Reçu · ${p.name}${o.t?" · taille "+o.t:""} ×${o.q||1}\nPayé : ${DA(o.p||0)} / ${DA(tot)}${rest>0?"\nReste à payer : "+DA(rest):"\nSoldé ✔"}`)}
+  else if(a==="rem"){const m=M.find(x=>x.id===id),t=remText(m);if(!t)return toast("Rien à payer ✔");tgOpen(m,t)}
+  else if(a==="su"){const tr=t.closest("tr"),em=tr.dataset.e||tr.querySelector(".ne").value.trim();SB.rpc("set_user",{p_email:em,p_role:tr.querySelector(".sr").value,p_money:tr.querySelector(".sm").value,p_propose:tr.querySelector(".pp").checked}).then(({error})=>{if(error)toast(error.message);else{toast("Droits enregistrés ✔");loadAdm()}})}
   else if(a==="newm")newMemberModal();
   else if(a==="addm"){const d=memData();if(!d.nom||!d.prenom)return toast("Nom et prénom requis.");W(async()=>{await db.doc("members/"+uid()).set({...d,status:"actif",notes:""});modal("")})}
   else if(a==="savem"){const d=memData();W(async()=>{await db.doc("members/"+id).update({...d,status:$("#est").value,notes:$("#eno").value});modal("")})}
@@ -229,18 +288,18 @@ document.addEventListener("change",e=>{
 });
 $("#theme").onclick=()=>{const d=document.documentElement;const dark=d.dataset.theme?d.dataset.theme==="dark":matchMedia("(prefers-color-scheme:dark)").matches;d.dataset.theme=dark?"light":"dark"};
 // ---- boot
-function refresh(){render();if(ui.mt&&$("#modal").innerHTML){const r=R.find(x=>x.id===ui.mt);if(r){const L=live().filter(m=>m.status!=="inactif"&&(!r.sector||m.sector===r.sector));const ml=$("#ml");if(ml){ml.innerHTML=meetList(r,L);$("#cnt").textContent=L.filter(m=>r.present&&r.present[m.id]).length+"/"+L.length}}}
+function refresh(){render();if(ui.pj&&$("#modal").innerHTML&&!document.activeElement.closest("#modal input")){const p=PRJ.find(x=>x.id===ui.pj);if(p&&$("#pn")){const v=$("#om")?$("#om").value:"";prjModal(ui.pj);if($("#om"))$("#om").value=v}}if(ui.mt&&$("#modal").innerHTML){const r=R.find(x=>x.id===ui.mt);if(r){const L=live().filter(m=>m.status!=="inactif"&&(!r.sector||m.sector===r.sector));const ml=$("#ml");if(ml){ml.innerHTML=meetList(r,L);$("#cnt").textContent=L.filter(m=>r.present&&r.present[m.id]).length+"/"+L.length}}}
   if(ui.ct&&$("#modal").innerHTML){const c=C.find(x=>x.id===ui.ct);const cl=$("#cl");const ae=document.activeElement;const typing=ae&&ae.dataset&&ae.dataset.pay&&(+ae.value!==(+(c&&c.paid&&c.paid[ae.dataset.pay])||0));if(c&&cl&&!typing){const A=live().filter(m=>m.status!=="inactif");cl.innerHTML=cotList(c,A);const cs=$("#cs");if(cs)cs.innerHTML=cotSum(c,A)}}}
 async function start(){
   try{
-    const pr=await SB.from("profiles").select("role").maybeSingle();role=pr.data&&pr.data.role;
+    const pr=await SB.from("profiles").select("role,money,propose").maybeSingle();role=pr.data&&pr.data.role;money=pr.data?pr.data.money:"none";propose=!!(pr.data&&pr.data.propose);const ss=(await SB.auth.getSession()).data.session;myId=ss.user.id;myEmail=ss.user.email;
     if(!role){$("#app").innerHTML='<div class="card"><h2>Accès non autorisé</h2><p>Ton compte n’a pas encore de rôle. Demande à l’administrateur.</p></div>';return}
     const u=await claude.use("user");dl=await claude.use("downloads");db=await claude.use("db");
     if(!db||!u){$("#app").innerHTML='<div class="card"><h2>Connexion requise</h2><p>Ouvre cette page connecté à ton compte Claude (ou via l’invitation du propriétaire) pour accéder aux données.</p></div>';return}
     admin=(await u.isOwner())||(await u.canEdit());canW=admin||((await u.can("data.write"))!==false);
     $("#who").textContent=admin?"Admin":canW?"Contributeur":"Lecteur";
     const sub=(c,f)=>db.collection(c).onSnapshot(s=>{f(s.docs.map(d=>({id:d.id,...d.data()})));refresh()},err=>{$("#app").innerHTML='<div class="card"><p>Erreur de chargement des données.</p></div>'});
-    sub("members",x=>M=x);sub("reunions",x=>R=x);sub("cotisations",x=>C=x);
+    sub("members",x=>M=x);sub("reunions",x=>R=x);sub("cotisations",x=>C=x);sub("ops",x=>OPS=x);sub("projects",x=>PRJ=x);
     db.collection("parametres").onSnapshot(s=>{s.docs.forEach(d=>{if(d.id==="general"){S={...S,...d.data()}}});refresh()},()=>{});
   }catch(e){$("#app").innerHTML='<div class="card"><p>Impossible de démarrer : '+esc(e.message)+'</p></div>'}
 }
