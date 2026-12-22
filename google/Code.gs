@@ -39,6 +39,7 @@ function doPost(e) {
     const u = sb_('/auth/v1/user', jwt);
     const prof = sb_('/rest/v1/profiles?select=role&user_id=eq.' + u.id, jwt);
     if (!prof.length || prof[0].role !== 'admin') throw new Error('Réservé aux administrateurs');
+    if (b.action === 'recu') return out_(saveReceipt_(b));
     const rows = sb_('/rest/v1/docs?select=id,data&collection=eq.members&limit=5000', jwt);
     if (b.action === 'projet') {
       const p = sb_('/rest/v1/docs?select=id,data&collection=eq.projects&id=eq.' + encodeURIComponent(b.id), jwt);
@@ -49,11 +50,27 @@ function doPost(e) {
   } catch (err) { return out_({ error: String(err.message || err) }); }
 }
 
+// Photo de reçu, déjà réduite par le site : rangée dans ton Drive, pas dans Supabase
+function saveReceipt_(b) {
+  const data = String(b.data || '');
+  if (!data || data.length > 4e6) throw new Error('Photo trop lourde');
+  const bytes = Utilities.base64Decode(data);
+  if ((bytes[0] & 255) !== 0xFF || (bytes[1] & 255) !== 0xD8) throw new Error('Image JPEG attendue');
+  const it = DriveApp.getFoldersByName('Reçus — gestion des membres');
+  const dir = it.hasNext() ? it.next() : DriveApp.createFolder('Reçus — gestion des membres');
+  const file = dir.createFile(Utilities.newBlob(bytes, 'image/jpeg', String(b.name || 'recu').slice(0, 80) + '.jpg'));
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  return { url: file.getUrl() };
+}
+
+// Les formules utilisent « ; » : c'est le séparateur d'une feuille en français
+function newBook_(name) { const ss = SpreadsheetApp.create(name); ss.setSpreadsheetLocale('fr_FR'); return ss; }
+
 function createSheet_(b, rows) {
   const members = rows.map(r => Object.assign({ id: r.id }, r.data)).filter(m => !m.deleted && m.status !== 'inactif');
   const sel = (b.sector || '').trim();
   const secs = SECT.indexOf(sel) >= 0 ? [sel] : SECT;
-  const ss = SpreadsheetApp.create('Présences — ' + (b.title || 'Réunion') + ' — ' + b.date);
+  const ss = newBook_('Présences — ' + (b.title || 'Réunion') + ' — ' + b.date);
   const meta = ss.insertSheet('_data');
   const info = [], warns = [];
   secs.forEach((s, i) => {
@@ -77,7 +94,7 @@ function createSheet_(b, rows) {
     const rg = sh.getRange(6, 1, n, 2);
     rg.setBorder(true, true, true, true, true, true, '#dddddd', SpreadsheetApp.BorderStyle.SOLID);
     sh.setConditionalFormatRules([
-      SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND($B6<>"",COUNTIF($B$6:$B$' + (5 + n) + ',$B6)>1)').setBackground('#ffd6dc').setFontColor(RED).setRanges([sh.getRange(6, 2, n, 1)]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND($B6<>"";COUNTIF($B$6:$B$' + (5 + n) + ';$B6)>1)').setBackground('#ffd6dc').setFontColor(RED).setRanges([sh.getRange(6, 2, n, 1)]).build(),
       SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$B6<>""').setBackground('#f1f1f1').setBold(true).setRanges([sh.getRange(6, 2, n, 1)]).build()
     ]);
     sh.setColumnWidth(1, 55); sh.setColumnWidth(2, 360); sh.setColumnWidth(3, 20);
@@ -108,7 +125,7 @@ function sync_(x) {
   const data = x.kind === 'projet' ? readOrders_(x) : readPresent_(x), sig = hash_(data);
   if (sig === x.sig) return;
   const secret = P.getProperty('SHEET_SECRET');
-  if (x.kind === 'projet') sb_('/rest/v1/rpc/project_sheet_sync', null, { method: 'post', payload: JSON.stringify({ p_secret: secret, p_id: x.projectId, p_holder: data.holder, p_rows: data.rows }) });
+  if (x.kind === 'projet') sb_('/rest/v1/rpc/project_sheet_sync', null, { method: 'post', payload: JSON.stringify({ p_secret: secret, p_id: x.projectId, p_holder: '', p_rows: data, p_sheet: x.fs || '' }) });
   else sb_('/rest/v1/rpc/sheet_sync', null, { method: 'post', payload: JSON.stringify({ p_secret: secret, p_id: x.meetingId, p_patch: { present: data } }) });
   x.sig = sig;
 }
@@ -143,83 +160,105 @@ function syncAll() {
   } finally { lock.releaseLock(); }
 }
 
-// ---- Feuille d'un projet : commandes, tailles, argent encaissé par le responsable
+// ---- Feuille d'un projet : un onglet par secteur, rempli par son collecteur
 const ROW0 = 7;   // première ligne de saisie
 function createProject_(proj, rows) {
   const p = proj.data, orders = p.orders || {}, price = +p.price || 0, warns = [];
   const all = rows.map(r => Object.assign({ id: r.id }, r.data)).filter(m => !m.deleted && (m.status !== 'inactif' || orders[m.id]))
     .sort((a, c) => (a.nom + a.prenom).localeCompare(c.nom + c.prenom));
   if (!all.length) throw new Error('Aucun membre');
-  const seen = {}, nameOf = {};
-  all.forEach(m => { let n = (m.nom + ' ' + m.prenom).trim(); if (seen[n]) n += ' (' + m.id + ')'; seen[n] = 1; nameOf[m.id] = n; });
-  // Commandes déjà sur le site : une ligne par membre et par taille
-  const pre = [];
-  Object.keys(orders).filter(k => nameOf[k]).forEach(k => {
-    const o = orders[k], by = o.s || { [o.t || '']: +o.q || 1 };
-    Object.keys(by).forEach(t => pre.push([nameOf[k], t, by[t], '']));
+  const seen = {};
+  all.forEach(m => { m.label = (m.nom + ' ' + m.prenom).trim(); if (seen[m.label]) m.label += ' (' + m.id + ')'; seen[m.label] = 1; });
+  const ss = newBook_('Projet — ' + p.name), first = ss.getSheets()[0], meta = ss.insertSheet('_data');
+  SECT.forEach((sec, i) => {
+    const list = all.filter(m => m.sector === sec), pre = [];
+    // Commandes déjà sur le site : une ligne par membre et par taille
+    list.filter(m => orders[m.id]).forEach(m => {
+      const o = orders[m.id], by = o.s || { [o.t || '']: +o.q || 1 };
+      Object.keys(by).forEach(t => pre.push([m.label, TAILLES.indexOf(t) < 0 ? '' : t, by[t], '']));
+    });
+    const len = Math.max(list.length, 1);
+    meta.getRange(1, 2 * i + 1, len, 2).setValues(list.length ? list.map(m => [m.label, m.id]) : [['', '']]);
+    projectTab_(ss.insertSheet(sec, i), sec, p, price, pre, meta.getRange(1, 2 * i + 1, len, 1), Math.max(pre.length, list.length) + 20);
   });
-  const n = Math.max(pre.length, all.length) + 30, last = ROW0 + n - 1;
-  const ss = SpreadsheetApp.create('Projet — ' + p.name);
-  const sh = ss.getSheets()[0].setName('Commandes'), meta = ss.insertSheet('_data');
-  meta.getRange(1, 1, all.length, 2).setValues(all.map(m => [nameOf[m.id], m.id]));
-  sh.setTabColor(RED); sh.setHiddenGridlines(true);
-  if (sh.getMaxRows() < last) sh.insertRowsAfter(sh.getMaxRows(), last - sh.getMaxRows());
-  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).setBackground('#0d0b0b').setFontColor('#f3eded');
-  sh.getRange('A1:F1').merge().setValue(String(p.name).toUpperCase()).setBackground(BLACK).setFontColor('#ffffff').setFontSize(16).setFontWeight('bold').setVerticalAlignment('middle');
-  sh.getRange('A2:F2').merge().setValue(price ? 'Prix : ' + price + ' DA' : 'Prix libre').setBackground(RED).setFontColor('#ffffff').setFontWeight('bold');
-  sh.getRange('A3:F3').merge().setFormula('="Lignes : "&COUNTA(B' + ROW0 + ':B' + last + ')&"   ·   Encaissé : "&SUM(E' + ROW0 + ':E' + last + ')&" DA"').setFontWeight('bold').setFontColor('#ff6b82').setFontSize(12);
-  sh.getRange('A4:B4').merge().setValue('Responsable (qui garde l’argent) →').setFontWeight('bold');
-  sh.getRange('C4:F4').merge().setBackground('#2f2828').setFontWeight('bold');
-  sh.getRange('A5:F5').merge().setValue('Une ligne par membre et par taille. « Encaissé » = total que TU as reçu de ce membre pour cette ligne. Ligne en rouge = doublon.').setFontStyle('italic').setFontColor('#a39a98').setWrap(true);
-  sh.getRange('A6:F6').setValues([['N°', 'Membre', 'Taille', 'Quantité', 'Encaissé (DA)', 'Total (DA)']]).setBackground(RED).setFontColor('#ffffff').setFontWeight('bold');
-  const nums = [], tot = [];
-  for (let k = 0; k < n; k++) { nums.push([k + 1]); const l = ROW0 + k; tot.push([price ? '=IF(B' + l + '="","",IF(D' + l + '="",1,D' + l + ')*' + price + ')' : '']); }
-  sh.getRange(ROW0, 1, n, 1).setValues(nums).setHorizontalAlignment('center').setFontColor('#a39a98');
-  sh.getRange(ROW0, 6, n, 1).setFormulas(tot).setFontColor('#a39a98');
-  sh.getRange(ROW0, 5, n, 2).setNumberFormat('#,##0');
-  if (pre.length) sh.getRange(ROW0, 2, pre.length, 4).setValues(pre);
-  const dv = () => SpreadsheetApp.newDataValidation();
-  sh.getRange(ROW0, 2, n, 1).setDataValidation(dv().requireValueInRange(meta.getRange(1, 1, all.length, 1), true).setAllowInvalid(false).build());
-  sh.getRange(ROW0, 3, n, 1).setDataValidation(dv().requireValueInList(TAILLES, true).setAllowInvalid(false).build());
-  sh.getRange(ROW0, 4, n, 1).setDataValidation(dv().requireNumberBetween(1, 100).setAllowInvalid(false).setHelpText('Quantité entre 1 et 100').build());
-  sh.getRange(ROW0, 5, n, 1).setDataValidation(dv().requireNumberBetween(0, 10000000).setAllowInvalid(false).setHelpText('Montant en DA, chiffres seulement').build());
-  const body = sh.getRange(ROW0, 1, n, 6);
-  body.setBorder(true, true, true, true, true, true, '#3a3030', SpreadsheetApp.BorderStyle.SOLID);
-  sh.setConditionalFormatRules([
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND($B' + ROW0 + '<>"",COUNTIFS($B$' + ROW0 + ':$B$' + last + ',$B' + ROW0 + ',$C$' + ROW0 + ':$C$' + last + ',$C' + ROW0 + ')>1)').setBackground(RED).setFontColor('#ffffff').setRanges([body]).build(),
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$B' + ROW0 + '<>""').setBackground('#241a1b').setBold(true).setRanges([body]).build()
-  ]);
-  if (p.sizes) {
-    sh.getRange('H6:I6').setValues([['Taille', 'Pièces']]).setBackground(RED).setFontColor('#ffffff').setFontWeight('bold');
-    sh.getRange(ROW0, 8, TAILLES.length, 1).setValues(TAILLES.map(t => [t])).setFontWeight('bold');
-    sh.getRange(ROW0, 9, TAILLES.length, 1).setFormulas(TAILLES.map((t, i) => ['=SUMIFS(D$' + ROW0 + ':D$' + last + ',C$' + ROW0 + ':C$' + last + ',H' + (ROW0 + i) + ')+COUNTIFS(B$' + ROW0 + ':B$' + last + ',"<>",C$' + ROW0 + ':C$' + last + ',H' + (ROW0 + i) + ',D$' + ROW0 + ':D$' + last + ',"")']));
-  } else sh.hideColumns(3);
-  [50, 260, 80, 90, 130, 110, 20, 80, 80].forEach((w, i) => sh.setColumnWidth(i + 1, w));
-  sh.setRowHeight(1, 44); sh.setRowHeight(5, 38); sh.setFrozenRows(6);
+  ss.deleteSheet(first);
   meta.hideSheet();
   SpreadsheetApp.flush();
-  const x = { ssid: ss.getId(), kind: 'projet', projectId: proj.id, created: Date.now(), sig: '' };
+  const x = { ssid: ss.getId(), fs: ss.getId(), secs: SECT, kind: 'projet', projectId: proj.id, created: Date.now(), sig: '' };
   // Premier envoi : si la fonction SQL manque ou si le secret est faux, on le sait tout de suite et on ne laisse pas de feuille morte
   try { sync_(x); } catch (e) { DriveApp.getFileById(x.ssid).setTrashed(true); throw new Error('Supabase a refusé la feuille (SQL installé ? secret identique ?) : ' + e.message); }
+  // Une seule feuille active par projet : l'ancienne n'est plus lue
+  P.getKeys().filter(k => k.indexOf('f_') === 0).forEach(k => {
+    const o = JSON.parse(P.getProperty(k));
+    if (o.projectId !== proj.id) return;
+    try { sync_(o); const f = DriveApp.getFileById(o.ssid); f.setName('(ancienne) ' + f.getName()); } catch (e) { warns.push('ancienne feuille : ' + e.message); }
+    P.deleteProperty(k);
+  });
   save_(x);
   DriveApp.getFileById(x.ssid).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.EDIT);
   try { ScriptApp.newTrigger('onSheetEdit').forSpreadsheet(ss).onEdit().create(); } catch (e) { warns.push('mise à jour toutes les 5 min au lieu d’instantanée (' + e.message + ')'); }
   return { url: ss.getUrl(), warn: warns.join(' | ') };
 }
 
-// { holder, rows: { idMembre: { s: {taille: quantité}, p: total encaissé } } }
+function projectTab_(sh, sec, p, price, pre, names, n) {
+  const last = ROW0 + n - 1, col = (c, abs) => abs ? '$' + c + '$' + ROW0 + ':$' + c + '$' + last : c + ROW0 + ':' + c + last;
+  const head = (a, bg) => sh.getRange(a).setBackground(bg).setFontColor('#ffffff').setFontWeight('bold');
+  sh.setTabColor(RED); sh.setHiddenGridlines(true);
+  if (sh.getMaxRows() < last) sh.insertRowsAfter(sh.getMaxRows(), last - sh.getMaxRows());
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).setBackground('#0d0b0b').setFontColor('#f3eded');
+  sh.getRange('A1:F1').merge().setValue(String(p.name).toUpperCase()).setFontSize(16).setVerticalAlignment('middle'); head('A1:F1', BLACK);
+  sh.getRange('A2:F2').merge().setValue(sec + (price ? '  ·  Prix : ' + price + ' DA' : '')); head('A2:F2', RED);
+  sh.getRange('A3:F3').merge().setFormula('="Encaissé : "&TEXT(SUM(' + col('E') + ');"# ##0")&" DA   ·   "&COUNTA(' + col('B') + ')&" ligne(s)"').setFontWeight('bold').setFontColor('#ff6b82').setFontSize(13);
+  sh.getRange('A4:B4').merge().setValue('Nom du collecteur (obligatoire) →').setFontWeight('bold').setHorizontalAlignment('right');
+  sh.getRange('C4:F4').merge().setBackground('#ffffff').setFontColor(BLACK).setFontWeight('bold');
+  sh.getRange('A5:F5').merge().setValue('1 ligne = 1 membre' + (p.sizes ? ' et 1 taille' : '') + '. « Encaissé » = total reçu de ce membre : s’il repaye, remplace par le nouveau total. Rouge = doublon.').setFontStyle('italic').setFontColor('#a39a98').setWrap(true);
+  sh.getRange('A6:F6').setValues([['N°', 'Membre', 'Taille', 'Quantité', 'Encaissé (DA)', 'À payer (DA)']]); head('A6:F6', RED);
+  const nums = [], tot = [];
+  for (let k = 0; k < n; k++) { const l = ROW0 + k; nums.push([k + 1]); tot.push(['=IF(B' + l + '="";"";MAX(1;D' + l + ')*' + price + ')']); }
+  sh.getRange(ROW0, 1, n, 1).setValues(nums).setHorizontalAlignment('center').setFontColor('#a39a98');
+  sh.getRange(ROW0, 5, n, 2).setNumberFormat('#,##0');
+  if (price) sh.getRange(ROW0, 6, n, 1).setFormulas(tot).setFontColor('#a39a98'); else sh.hideColumns(6);
+  if (pre.length) sh.getRange(ROW0, 2, pre.length, 4).setValues(pre);
+  const dv = () => SpreadsheetApp.newDataValidation();
+  sh.getRange(ROW0, 2, n, 1).setDataValidation(dv().requireValueInRange(names, true).setAllowInvalid(false).build());
+  sh.getRange(ROW0, 3, n, 1).setDataValidation(dv().requireValueInList(TAILLES, true).setAllowInvalid(false).build());
+  sh.getRange(ROW0, 4, n, 1).setDataValidation(dv().requireNumberBetween(1, 100).setAllowInvalid(false).setHelpText('Quantité entre 1 et 100').build());
+  sh.getRange(ROW0, 5, n, 1).setDataValidation(dv().requireNumberBetween(0, 10000000).setAllowInvalid(false).setHelpText('Montant en DA, chiffres seulement').build());
+  const body = sh.getRange(ROW0, 1, n, 6);
+  body.setBorder(true, true, true, true, true, true, '#3a3030', SpreadsheetApp.BorderStyle.SOLID);
+  const rule = (f, bg) => SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(f).setBackground(bg).setFontColor('#ffffff').setRanges([body]).build();
+  sh.setConditionalFormatRules([
+    rule('=AND($B' + ROW0 + '<>"";SUMPRODUCT((' + col('B', 1) + '=$B' + ROW0 + ')*(' + col('C', 1) + '=$C' + ROW0 + '))>1)', RED),
+    rule('=$B' + ROW0 + '<>""', '#3a1218')
+  ]);
+  if (p.sizes) {
+    sh.getRange('H6:I6').setValues([['Taille', 'Pièces']]); head('H6:I6', RED);
+    sh.getRange(ROW0, 8, TAILLES.length + 1, 1).setValues(TAILLES.concat('Total').map(t => [t])).setFontWeight('bold');
+    // quantité vide = 1 pièce
+    const f = TAILLES.map((t, i) => ['=SUMPRODUCT((' + col('B', 1) + '<>"")*(' + col('C', 1) + '=H' + (ROW0 + i) + ')*((' + col('D', 1) + '="")+' + col('D', 1) + '))']);
+    sh.getRange(ROW0, 9, f.length + 1, 1).setFormulas(f.concat([['=SUM(I' + ROW0 + ':I' + (ROW0 + f.length - 1) + ')']])).setFontWeight('bold');
+  } else sh.hideColumns(3);
+  [45, 250, 75, 85, 125, 115, 20, 75, 75].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  sh.setRowHeight(1, 44); sh.setRowHeight(4, 30); sh.setRowHeight(5, 40); sh.setFrozenRows(6);
+}
+
+// { idMembre: { s: {taille: quantité}, p: total encaissé, h: collecteur } } ; les anciennes feuilles ont un seul onglet « Commandes »
 function readOrders_(x) {
-  const ss = SpreadsheetApp.openById(x.ssid), sh = ss.getSheetByName('Commandes'), meta = ss.getSheetByName('_data');
-  const ids = {}, rows = {};
-  meta.getRange(1, 1, Math.max(meta.getLastRow(), 1), 2).getValues().forEach(r => { if (r[0]) ids[r[0]] = r[1]; });
-  sh.getRange(ROW0, 2, sh.getMaxRows() - ROW0 + 1, 4).getValues().forEach(r => {
-    const id = ids[r[0]];
-    if (!id) return;
-    const o = rows[id] = rows[id] || { s: {}, p: 0 }, t = String(r[1] || ''), q = Math.max(1, Math.round(+r[2]) || 1);
-    o.s[t] = (o.s[t] || 0) + q;
-    o.p += Math.max(0, Math.round(+r[3]) || 0);
+  const ss = SpreadsheetApp.openById(x.ssid), meta = ss.getSheetByName('_data'), rows = {}, last = Math.max(meta.getLastRow(), 1);
+  (x.secs || ['Commandes']).forEach((name, i) => {
+    const sh = ss.getSheetByName(name), ids = {};
+    if (!sh) throw new Error('onglet « ' + name + ' » introuvable : ne le renomme pas');
+    meta.getRange(1, 2 * i + 1, last, 2).getValues().forEach(r => { if (r[0]) ids[r[0]] = r[1]; });
+    const h = String(sh.getRange('C4').getValue() || '').trim() || (x.secs ? 'Collecteur ' + name : 'Responsable feuille');
+    sh.getRange(ROW0, 2, sh.getMaxRows() - ROW0 + 1, 4).getValues().forEach(r => {
+      const id = ids[r[0]];
+      if (!id) return;
+      const o = rows[id] = rows[id] || { s: {}, p: 0, h: h }, t = String(r[1] || ''), q = Math.max(1, Math.round(+r[2]) || 1);
+      o.s[t] = (o.s[t] || 0) + q;
+      o.p += Math.max(0, Math.round(+r[3]) || 0);
+    });
   });
-  return { holder: String(sh.getRange('C4').getValue() || '').trim(), rows: rows };
+  return rows;
 }
 
 function readPresent_(x) {
