@@ -18,7 +18,7 @@ declare
   d jsonb; ord jsonb; k text; r jsonb; old jsonb; nom text; tt text; qq int;
   v numeric; deja numeric; reste numeric; att text; det text := coalesce(nullif(left(trim(p_holder), 60), ''), 'Responsable feuille');
 begin
-  if p_secret is null or length(p_secret) < 8 or p_secret = 'COLLE_TON_SECRET_ICI'
+  if p_secret is null or length(p_secret) < 8 or p_secret like 'COLLE_TON%'
      or not exists (select 1 from sheet_secret where secret = p_secret) then
     raise exception 'secret invalide';
   end if;
@@ -71,3 +71,5 @@ begin
 end $$;
 revoke all on function public.project_sheet_sync(text, text, text, jsonb) from public;
 grant execute on function public.project_sheet_sync(text, text, text, jsonb) to anon, authenticated;
+
+notify pgrst, 'reload schema';                                      -- rend la fonction visible tout de suite
