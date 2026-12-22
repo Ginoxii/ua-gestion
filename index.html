@@ -57,9 +57,13 @@ const mkDoc=(c,i)=>({
  async delete(){const{error}=await SB.from("docs").delete().eq("collection",c).eq("id",i);if(error)throw error}});
 let chan=null;
 const dbShim={doc:p=>{const[c,i]=p.split("/");return mkDoc(c,i)},
- collection:c=>({onSnapshot(cb,err){const m=new Map(),emit=()=>cb({docs:[...m].map(([id,data])=>({id,data:()=>data}))});subs[c]={m,emit};
-  SB.from("docs").select("id,data").eq("collection",c).range(0,4999).then(({data,error})=>{if(error)return err&&err(error);data.forEach(r=>m.set(r.id,r.data));emit()});
-  if(!chan)chan=SB.channel("docs").on("postgres_changes",{event:"*",schema:"public",table:"docs"},p=>{const row=p.eventType==="DELETE"?p.old:p.new,sc=subs[row.collection];if(!sc)return;if(p.eventType==="DELETE")sc.m.delete(row.id);else sc.m.set(row.id,row.data);sc.emit()}).subscribe();}})};
+ collection:c=>({onSnapshot(cb,err){const m=new Map(),seen=new Set();let ready=false;const emit=()=>{if(ready)cb({docs:[...m].map(([id,data])=>({id,data:()=>data}))})};subs[c]={m,seen,emit};
+  // Supabase plafonne chaque réponse (1000 lignes par défaut) : on lit page par page jusqu'à une page vide.
+  // Rien n'est affiché avant la fin, et une ligne modifiée pendant la lecture (seen) n'est pas écrasée.
+  (async()=>{let last=null;for(;;){let q=SB.from("docs").select("id,data").eq("collection",c).order("id").limit(1000);if(last!==null)q=q.gt("id",last);
+   const{data,error}=await q;if(error)throw error;if(!data.length)break;data.forEach(r=>{if(!seen.has(r.id))m.set(r.id,r.data)});last=data[data.length-1].id}
+   ready=true;emit()})().catch(e=>err&&err(e));
+  if(!chan)chan=SB.channel("docs").on("postgres_changes",{event:"*",schema:"public",table:"docs"},p=>{const row=p.eventType==="DELETE"?p.old:p.new,sc=subs[row.collection];if(!sc)return;sc.seen.add(row.id);if(p.eventType==="DELETE")sc.m.delete(row.id);else sc.m.set(row.id,row.data);sc.emit()}).subscribe();}})};
 window.claude={use:async n=>n==="db"?dbShim:n==="downloads"?{save:async({filename,data})=>{const a=document.createElement("a");a.href=URL.createObjectURL(data);a.download=filename;a.click()}}:{isOwner:async()=>role==="admin",canEdit:async()=>role==="admin",can:async()=>role==="admin"||role==="contrib"}};
 async function mkSheet(id,r){if(!SHEETS_URL)return toast("Feuille Google non configurée (SHEETS_URL).");toast("Création de la feuille Google…");
  const{data}=await SB.auth.getSession();const res=await fetch(SHEETS_URL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({jwt:data.session.access_token,id,title:r.title,date:r.date,sector:r.sector})});
@@ -68,10 +72,20 @@ let OPS=[],PRJ=[],money="none",propose=false,sub_="res",myId="",myEmail="";
 const CATS=["Peinture","Tissu","Transport","Tenue","Autre"],TAILLES=["XS","S","M","L","XL","XXL"],CAISSE="Caisse (Abdou)",today=()=>new Date().toISOString().slice(0,10);
 const okO=()=>OPS.filter(o=>o.status==="ok"),pendN=()=>OPS.filter(o=>o.status==="pending").length,sumO=(a,t)=>a.filter(o=>o.type===t).reduce((s,o)=>s+(+o.amount||0),0);
 function holders(){const h={[CAISSE]:0};okO().forEach(o=>{const a=+o.amount||0;if(o.type==="in")h[o.holder]=(h[o.holder]||0)+a;else if(o.type==="out"){const f=o.from||CAISSE;h[f]=(h[f]||0)-a}else{h[o.from]=(h[o.from]||0)-a;h[o.to]=(h[o.to]||0)+a}});return h}
+// Payé d'une commande = somme des opérations confirmées. orders[].p n'est qu'une copie, pour les comptes qui ne voient pas toutes les opérations.
+const paidOps=(pid,k)=>sumO(okO().filter(o=>o.project===pid&&o.member===k),"in"),seeOps=()=>admin||money==="all";
+const paidOf=(p,k)=>seeOps()?paidOps(p.id,k):+((p.orders||{})[k]||{}).p||0;
+const putOp=(id,d)=>{const s=subs.ops;s.seen.add(id);s.m.set(id,{...s.m.get(id),...d});s.emit()};
+// Même saisie renvoyée après un échec = même identifiant : la base refuse le doublon (23505), donc jamais deux entrées en caisse.
+const opIds={};async function addOp(d){const k=JSON.stringify(d),id=opIds[k]||(opIds[k]=uid());try{await db.doc("ops/"+id).set(d)}catch(e){if(e.code!=="23505")throw e}delete opIds[k];if(!subs.ops.m.has(id))putOp(id,d)}
+async function syncPaid(pid,k){const p=PRJ.find(x=>x.id===pid);if(!k||!p||!(p.orders||{})[k])return;const v=paidOps(pid,k);try{await db.doc("projects/"+pid).update({orders:{[k]:{p:v}}});
+ const j=subs.projects,q=j.m.get(pid);j.seen.add(pid);j.m.set(pid,{...q,orders:{...q.orders,[k]:{...q.orders[k],p:v}}});j.emit()}catch(e){toast("Opération enregistrée, mais le total de la commande n’a pas pu être recopié.")}}
+async function editOp(id,d,r){const o=OPS.find(x=>x.id===id)||{};await mEdit("ops",id,d,r);putOp(id,d);await syncPaid(o.project,o.member);if(d.project!==undefined&&d.project!==o.project)await syncPaid(d.project,o.member)}
+const busy=new Set(),once=(k,f)=>{if(busy.has(k))return toast("Déjà en cours, patiente…");busy.add(k);W(async()=>{try{await f()}finally{busy.delete(k)}})};
 function pstats(p){const a=okO().filter(o=>o.project===p.id),i=sumO(a,"in"),x=sumO(a,"out");return{i,x,b:i-x,left:Math.max(0,(+p.cost||0)-x)}}
 const mname=k=>{const m=M.find(x=>x.id===k);return m?m.nom+" "+m.prenom:"?"};
 function tgOpen(m,txt){if(navigator.clipboard)navigator.clipboard.writeText(txt);toast("Message copié : colle-le dans Telegram");window.open("https://t.me/+"+wa(m.tel),"_blank")}
-function remText(m){const s=stats(m),L=[];s.ch.filter(h=>h.p<h.c.amount).forEach(h=>L.push(`• ${h.c.title} : ${DA(h.c.amount-h.p)}`));PRJ.forEach(p=>{const o=(p.orders||{})[m.id];if(o){const r=(+o.q||1)*(+p.price||0)-(+o.p||0);if(r>0)L.push(`• ${p.name}${o.t?" (taille "+o.t+")":""} : ${DA(r)}`)}});return L.length?`Salam ${m.prenom}, petit rappel, il te reste à payer :\n${L.join("\n")}\nMerci de passer régler dès que possible 🙏`:null}
+function remText(m){const s=stats(m),L=[];s.ch.filter(h=>h.p<h.c.amount).forEach(h=>L.push(`• ${h.c.title} : ${DA(h.c.amount-h.p)}`));PRJ.forEach(p=>{const o=(p.orders||{})[m.id];if(o){const r=(+o.q||1)*(+p.price||0)-paidOf(p,m.id);if(r>0)L.push(`• ${p.name}${o.t?" (taille "+o.t+")":""} : ${DA(r)}`)}});return L.length?`Salam ${m.prenom}, petit rappel, il te reste à payer :\n${L.join("\n")}\nMerci de passer régler dès que possible 🙏`:null}
 const sel=(c,a,v)=>`<select class="${c}">${a.map(x=>`<option ${x===v?"selected":""}>${x}</option>`).join("")}</select>`;
 function argent(){const t=[["res","Résumé"],["ops","Opérations"+(pendN()?` (${pendN()})`:"")],["prj","Projets"]];if(admin)t.push(["adm","Admin"]);
  return `<div class="row np">${t.map(([k,l])=>`<button class="${sub_===k?"b":"g"}" data-sub="${k}">${l}</button>`).join("")}</div>`+({res:resume,ops:opsView,prj:prjView,adm:()=>'<div id="admx" class="mu">Chargement…</div>'}[sub_]||resume)()}
@@ -98,7 +112,7 @@ function prjModal(id){const p=id?PRJ.find(x=>x.id===id):{name:"",type:"Produit",
  <div class="row"><input id="pc" type="number" placeholder="Coût prévu (DA)" value="${esc(p.cost)}"><input id="pu" type="number" placeholder="Prix unitaire (DA)" value="${esc(p.price)}"><label class="li" style="border:0"><input type="checkbox" id="ps" ${p.sizes?"checked":""}> Tailles</label></div>${id&&admin?'<input id="pr" placeholder="Raison de la modification (obligatoire)" style="margin-bottom:10px">':""}
  <div class="row"><button class="b" data-act="savepj" ${admin?"":"disabled"}>Enregistrer</button><button class="g" data-act="close">Fermer</button></div>
  ${id&&p.price?`<h3>Commandes (${ord.length}) ${Object.entries(rec).map(([t,n])=>`<span class="tag">${esc(t)}×${n}</span>`).join(" ")}</h3>${admin?`<datalist id="ml">${live().map(m=>`<option value="${esc(m.nom+" "+m.prenom)}">`).join("")}</datalist><div class="row"><input id="om" list="ml" placeholder="Membre"><select id="otl">${TAILLES.map(t=>`<option>${t}</option>`).join("")}</select><input id="oq" type="number" min="1" value="1"><button class="b" data-act="addord">+ Commande</button></div>`:""}
- ${ord.map(([k,v])=>{const tot=(+v.q||1)*(+p.price||0),rest=tot-(+v.p||0);return `<div class="li"><span class="f">${esc(mname(k))} <span class="tag">${esc(v.t||"")}×${v.q||1}</span><br><span class="tag ${rest<=0?"o":"r"}">${rest<=0?"Payé":"Reste "+DA(rest)}</span></span>${admin?`<input type="number" min="0" id="pay-${k}" value="${rest>0?rest:""}" style="width:90px"><input list="hl" id="ph-${k}" placeholder="Qui encaisse" style="width:120px"><button class="b" data-act="pay" data-id="${k}">Encaisser</button><button class="g" data-act="rcp" data-id="${k}">🧾</button>`:""}</div>`}).join("")}`:""}`)}
+ ${ord.map(([k,v])=>{const tot=(+v.q||1)*(+p.price||0),paid=paidOf(p,k),rest=tot-paid,old=+v.p||0;return `<div class="li"><span class="f">${esc(mname(k))} <span class="tag">${esc(v.t||"")}×${v.q||1}</span><br><span class="tag ${rest<=0?"o":"r"}">${rest<=0?"Payé":"Reste "+DA(rest)}</span>${admin&&old!==paid?` <span class="tag w">⚠ À vérifier : commande ${DA(old)}, opérations ${DA(paid)}</span>`:""}</span>${admin?`<input type="number" min="0" id="pay-${k}" value="${rest>0?rest:""}" style="width:90px"><input list="hl" id="ph-${k}" placeholder="Qui encaisse" style="width:120px"><button class="b" data-act="pay" data-id="${k}">Encaisser</button><button class="g" data-act="rcp" data-id="${k}">🧾</button>`:""}</div>`}).join("")}`:""}`)}
 async function loadAdm(){const[u,l]=await Promise.all([SB.rpc("list_users"),SB.from("logs").select("*").order("at",{ascending:false}).limit(150)]);const el=$("#admx");if(!el)return;
  const row=(x)=>`<tr data-e="${esc(x.email||"")}"><td>${x.email?esc(x.email):'<input class="ne" placeholder="email du compte">'}</td><td>${sel("sr",["admin","contrib","viewer","money"],x.role)}</td><td>${sel("sm",["none","own","all"],x.money)}</td><td><input type="checkbox" class="pp" ${x.propose?"checked":""}></td><td><button class="b" data-act="su">${x.email?"OK":"Ajouter"}</button></td></tr>`;
  el.innerHTML=`<div class="card tw"><h2>Utilisateurs et droits</h2><p class="mu">Crée d’abord le compte dans Supabase (Authentication > Users), puis donne ses droits ici.<br>Membres : admin = tout · contrib = présences et cotisations · viewer = lecture · money = aucun accès aux membres.<br>Argent : none = rien · own = voit ses propositions · all = voit tout. Case « Propose » = peut proposer des opérations.</p><table><tr><th>Email</th><th>Membres</th><th>Argent</th><th>Propose</th><th></th></tr>${(u.data||[]).map(row).join("")}${row({role:"viewer",money:"none"})}</table></div>
@@ -240,18 +254,18 @@ document.addEventListener("click",e=>{
   else if(a==="dyes"){const p=pend;let v="";if(p.r){v=$("#rr").value.trim();if(!v)return toast("La raison est obligatoire.")}pend=null;$("#dlg").innerHTML="";p.fn(v)}
   else if(a==="close"){modal("")}
   else if(a==="newop")opModal();
-  else if(a==="opok")W(()=>mEdit("ops",id,{status:"ok"},"Confirmation"));
+  else if(a==="opok")once("op"+id,()=>editOp(id,{status:"ok"},"Confirmation"));
   else if(a==="saveop"){const f=opForm();if(!(f.amount>0))return toast("Montant invalide.");if(f.type==="in"&&!f.holder)return toast("Indique qui détient l’argent.");if(f.type==="tr"&&!f.to)return toast("Indique le destinataire.");
-    if(!ui.op)W(async()=>{await db.doc("ops/"+uid()).set({...f,status:admin?"ok":"pending",by:myId,byName:myEmail});modal("");toast(admin?"Opération enregistrée ✔":"Proposition envoyée ✔")});
-    else{const r=$("#or").value.trim();if(!r)return toast("La raison de la modification est obligatoire.");W(async()=>{await mEdit("ops",ui.op,f,r);modal("");toast("Modifiée ✔ (journalisé)")})}}
-  else if(a==="voidop"){const oid=ui.op;ask("Annuler cette opération ? Elle reste visible dans l’historique.",r=>W(async()=>{await mEdit("ops",oid,{status:"void"},r);modal("")}),true)}
+    if(!ui.op)once("newop",async()=>{await addOp({...f,status:admin?"ok":"pending",by:myId,byName:myEmail});modal("");toast(admin?"Opération enregistrée ✔":"Proposition envoyée ✔")});
+    else{const r=$("#or").value.trim();if(!r)return toast("La raison de la modification est obligatoire.");const oid=ui.op;once("op"+oid,async()=>{await editOp(oid,f,r);modal("");toast("Modifiée ✔ (journalisé)")})}}
+  else if(a==="voidop"){const oid=ui.op;ask("Annuler cette opération ? Elle reste visible dans l’historique.",r=>once("op"+oid,async()=>{await editOp(oid,{status:"void"},r);modal("")}),true)}
   else if(a==="newpj")prjModal();
   else if(a==="savepj"){const d={name:$("#pn").value.trim(),type:$("#pt").value,date:$("#pd").value,cost:+$("#pc").value||0,price:+$("#pu").value||0,sizes:$("#ps").checked};if(!d.name)return toast("Nom requis.");
     if(!ui.pj)W(async()=>{await db.doc("projects/"+uid()).set({...d,orders:{}});modal("")});else{const r=$("#pr").value.trim();if(!r)return toast("La raison de la modification est obligatoire.");W(async()=>{await mEdit("projects",ui.pj,d,r);toast("Modifié ✔ (journalisé)")})}}
-  else if(a==="addord"){const m=live().find(x=>x.nom+" "+x.prenom===$("#om").value);if(!m)return toast("Choisis un membre dans la liste.");W(()=>db.doc("projects/"+ui.pj).update({orders:{[m.id]:{t:$("#otl").value,q:+$("#oq").value||1,p:(((PRJ.find(x=>x.id===ui.pj)||{}).orders||{})[m.id]||{}).p||0}}}))}
+  else if(a==="addord"){const m=live().find(x=>x.nom+" "+x.prenom===$("#om").value);if(!m)return toast("Choisis un membre dans la liste.");W(()=>db.doc("projects/"+ui.pj).update({orders:{[m.id]:{t:$("#otl").value,q:+$("#oq").value||1,p:paidOf(PRJ.find(x=>x.id===ui.pj)||{},m.id)}}}))}
   else if(a==="pay"){const p=PRJ.find(x=>x.id===ui.pj),k=id,am=+$("#pay-"+k).value,h=$("#ph-"+k).value.trim()||CAISSE;if(!(am>0))return toast("Montant invalide.");
-    W(async()=>{const o=p.orders[k]||{};await db.doc("projects/"+p.id).update({orders:{[k]:{p:(+o.p||0)+am}}});await db.doc("ops/"+uid()).set({type:"in",date:today(),amount:am,project:p.id,holder:h,label:"Paiement "+mname(k)+(o.t?" ("+o.t+")":""),status:"ok",by:myId,byName:myEmail,member:k});toast("Encaissé ✔")})}
-  else if(a==="rcp"){const p=PRJ.find(x=>x.id===ui.pj),o=p.orders[id],m=M.find(x=>x.id===id),tot=(+o.q||1)*(+p.price||0),rest=tot-(+o.p||0);tgOpen(m,`Reçu · ${p.name}${o.t?" · taille "+o.t:""} ×${o.q||1}\nPayé : ${DA(o.p||0)} / ${DA(tot)}${rest>0?"\nReste à payer : "+DA(rest):"\nSoldé ✔"}`)}
+    once("pay"+p.id+k,async()=>{const o=p.orders[k]||{};await addOp({type:"in",date:today(),amount:am,project:p.id,holder:h,label:"Paiement "+mname(k)+(o.t?" ("+o.t+")":""),status:"ok",by:myId,byName:myEmail,member:k});await syncPaid(p.id,k);if(ui.pj===p.id&&$("#pn"))prjModal(p.id);toast("Encaissé ✔")})}
+  else if(a==="rcp"){const p=PRJ.find(x=>x.id===ui.pj),o=p.orders[id],m=M.find(x=>x.id===id),tot=(+o.q||1)*(+p.price||0),paid=paidOf(p,id),rest=tot-paid;tgOpen(m,`Reçu · ${p.name}${o.t?" · taille "+o.t:""} ×${o.q||1}\nPayé : ${DA(paid)} / ${DA(tot)}${rest>0?"\nReste à payer : "+DA(rest):"\nSoldé ✔"}`)}
   else if(a==="rem"){const m=M.find(x=>x.id===id),t=remText(m);if(!t)return toast("Rien à payer ✔");tgOpen(m,t)}
   else if(a==="su"){const tr=t.closest("tr"),em=tr.dataset.e||tr.querySelector(".ne").value.trim();SB.rpc("set_user",{p_email:em,p_role:tr.querySelector(".sr").value,p_money:tr.querySelector(".sm").value,p_propose:tr.querySelector(".pp").checked}).then(({error})=>{if(error)toast(error.message);else{toast("Droits enregistrés ✔");loadAdm()}})}
   else if(a==="newm")newMemberModal();
@@ -270,7 +284,7 @@ document.addEventListener("click",e=>{
   else if(a==="imp"){const f=$("#impf").files[0];W(async()=>importCSV(f?await f.text():$("#imp").value))}
   else if(a==="csv")save("membres.csv","\ufeffNom;Prénom;Secteur;Téléphone;Statut;Absences;D'affilée;Impayés;Reste (DA)\n"+live().map(m=>{const s=stats(m);return [m.nom,m.prenom,m.sector,m.tel,m.status,s.miss,s.cur,s.unp,s.due].map(csvEsc).join(";")}).join("\n"),"text/csv");
   else if(a==="unpcsv")save("impayes.csv","\ufeffNom;Prénom;Secteur;Téléphone;Impayés;Reste (DA)\n"+live().map(m=>({m,s:stats(m)})).filter(x=>x.s.unp).map(({m,s})=>[m.nom,m.prenom,m.sector,m.tel,s.unp,s.due].map(csvEsc).join(";")).join("\n"),"text/csv");
-  else if(a==="bk")save("sauvegarde-"+new Date().toISOString().slice(0,10)+".json",JSON.stringify({membres:M,reunions:R,cotisations:C,parametres:S},null,1),"application/json");
+  else if(a==="bk")save("sauvegarde-"+new Date().toISOString().slice(0,10)+".json",JSON.stringify({membres:M,reunions:R,cotisations:C,operations:OPS,projets:PRJ,parametres:S},null,1),"application/json");
 });
 document.addEventListener("input",e=>{
   const t=e.target;
