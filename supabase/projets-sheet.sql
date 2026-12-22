@@ -96,6 +96,52 @@ end $$;
 revoke all on function public.project_sheet_sync(text, text, text, jsonb, text) from public;
 grant execute on function public.project_sheet_sync(text, text, text, jsonb, text) to anon, authenticated;
 
+-- Remises déclarées par les collecteurs. p_rows = { "onglet-ligne": { "a": 5000, "h": "Karim" } }
+-- Chaque ligne = une opération « remise » À confirmer. Une remise déjà confirmée n'est jamais modifiée :
+-- sa = dernier montant déclaré, le site signale la différence. Renvoie l'état de chaque ligne pour l'afficher dans la feuille.
+create or replace function public.sheet_remit(p_secret text, p_id text, p_sheet text, p_rows jsonb)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare k text; r jsonb; o jsonb; oid text; a numeric; det text; res jsonb := '{}'::jsonb;
+begin
+  if p_secret is null or length(p_secret) < 8 or p_secret like 'COLLE_TON%'
+     or not exists (select 1 from sheet_secret where secret = p_secret) then
+    raise exception 'secret invalide';
+  end if;
+  if coalesce(p_sheet, '') = '' then raise exception 'feuille manquante'; end if;
+  perform 1 from docs where collection = 'projects' and id = p_id for update;   -- une seule mise à jour à la fois
+  if not found then raise exception 'projet introuvable'; end if;
+  for k in select jsonb_object_keys(p_rows) union select data->>'ln' from docs
+           where collection = 'ops' and data->>'src' = 'remise' and data->>'fs' = p_sheet loop
+    r := p_rows->k; a := coalesce((r->>'a')::numeric, 0);
+    if a < 0 or a > 10000000 then raise exception 'montant invalide'; end if;
+    det := coalesce(nullif(left(trim(r->>'h'), 60), ''), 'Responsable feuille');
+    oid := 'rm' || md5(p_sheet || '/' || k);
+    select data into o from docs where collection = 'ops' and id = oid for update;
+    if not found then
+      if a = 0 then continue; end if;
+      o := jsonb_build_object('type', 'tr', 'rec', true, 'date', to_char(now() at time zone 'Africa/Algiers', 'YYYY-MM-DD'),
+        'amount', a, 'att', a, 'sa', a, 'from', det, 'to', 'Caisse (Abdou)', 'project', '', 'label', 'Remise déclarée dans la feuille',
+        'status', 'pending', 'src', 'remise', 'fs', p_sheet, 'ln', k, 'byName', 'Feuille Google');
+      insert into docs (collection, id, data) values ('ops', oid, o);
+      insert into sheet_log (project, member, holder, old, new) values (p_id, 'remise', det, null, jsonb_build_object('p', a));
+    elsif (o->>'sa')::numeric is distinct from a or (o->>'status' = 'pending' and o->>'from' is distinct from det) then
+      if (o->>'sa')::numeric is distinct from a then
+        insert into sheet_log (project, member, holder, old, new) values (p_id, 'remise', case when a > 0 then det else o->>'from' end, jsonb_build_object('p', o->'sa'), jsonb_build_object('p', a));
+      end if;
+      if o->>'status' = 'ok' then o := o || jsonb_build_object('sa', a);
+      elsif a = 0 then o := o || jsonb_build_object('sa', 0, 'status', 'void');
+      else o := o || jsonb_build_object('sa', a, 'amount', a, 'att', a, 'from', det, 'status', 'pending'); end if;
+      update docs set data = o, updated_at = now() where collection = 'ops' and id = oid;
+    end if;
+    if a > 0 or o->>'status' = 'ok' then
+      res := res || jsonb_build_object(k, jsonb_build_object('st', o->>'status', 'a', (o->>'amount')::numeric));
+    end if;
+  end loop;
+  return res;
+end $$;
+revoke all on function public.sheet_remit(text, text, text, jsonb) from public;
+grant execute on function public.sheet_remit(text, text, text, jsonb) to anon, authenticated;
+
 -- Paiement d'une cotisation : le payé du membre ET l'opération d'argent, ensemble ou pas du tout.
 -- Admin = confirmé tout de suite ; contributeur = « À confirmer ». Une baisse crée une opération négative (rien n'est effacé).
 create or replace function public.cot_pay(p_cot text, p_member text, p_amount numeric, p_holder text)

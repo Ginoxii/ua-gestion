@@ -120,8 +120,25 @@ function setup() {
   ScriptApp.newTrigger('syncAll').timeBased().everyMinutes(5).create();
 }
 
+// Remises au trésorier : envoie les lignes cochées, puis écrit l'état renvoyé par le site dans la colonne M
+function remits_(x) {
+  if (!x.rm) return;
+  const data = readRemits_(x), sig = hash_(data);
+  if (sig === x.rsig && !x.wait) return;
+  const st = sb_('/rest/v1/rpc/sheet_remit', null, { method: 'post', payload: JSON.stringify({ p_secret: P.getProperty('SHEET_SECRET'), p_id: x.projectId, p_sheet: x.fs, p_rows: data }) }) || {};
+  const ss = SpreadsheetApp.openById(x.ssid);
+  x.secs.forEach((name, i) => {
+    const rg = ss.getSheetByName(name).getRange(ROW0, 13, NREM, 1), old = rg.getValues();
+    const txt = old.map((_, k) => { const s = st[i + '-' + k]; return [!s ? '' : s.st === 'ok' ? '✔ Reçu : ' + s.a + ' DA' : s.st === 'void' ? '✖ Refusé' : '⏳ En attente']; });
+    if (JSON.stringify(txt) !== JSON.stringify(old)) rg.setValues(txt);
+  });
+  x.rsig = sig; x.wt = Date.now();
+  x.wait = Object.keys(st).some(k => st[k].st === 'pending');
+}
+
 // Lit une feuille et l'envoie à Supabase seulement si son contenu a changé
 function sync_(x) {
+  if (x.kind === 'projet') remits_(x);
   const data = x.kind === 'projet' ? readOrders_(x) : readPresent_(x), sig = hash_(data);
   if (sig === x.sig) return;
   const secret = P.getProperty('SHEET_SECRET');
@@ -151,7 +168,8 @@ function syncAll() {
       ids.push(x.ssid);
       try {
         const upd = DriveApp.getFileById(x.ssid).getLastUpdated().getTime();
-        if (upd === x.seen) return;   // feuille inchangée : on ne l'ouvre pas (quota Google)
+        // remise en attente : on redemande son état au plus toutes les 15 min
+        if (upd === x.seen && !(x.wait && now - (x.wt || 0) > 14 * 6e4)) return;   // feuille inchangée : on ne l'ouvre pas (quota Google)
         sync_(x); x.seen = upd; save_(x);
       } catch (e) { console.error(x.ssid + ' : ' + e); }
     });
@@ -162,6 +180,7 @@ function syncAll() {
 
 // ---- Feuille d'un projet : un onglet par secteur, rempli par son collecteur
 const ROW0 = 7;   // première ligne de saisie
+const NREM = 20;  // lignes de remise au trésorier par onglet
 function createProject_(proj, rows) {
   const p = proj.data, orders = p.orders || {}, price = +p.price || 0, warns = [];
   const all = rows.map(r => Object.assign({ id: r.id }, r.data)).filter(m => !m.deleted && (m.status !== 'inactif' || orders[m.id]))
@@ -184,7 +203,7 @@ function createProject_(proj, rows) {
   ss.deleteSheet(first);
   meta.hideSheet();
   SpreadsheetApp.flush();
-  const x = { ssid: ss.getId(), fs: ss.getId(), secs: SECT, kind: 'projet', projectId: proj.id, created: Date.now(), sig: '' };
+  const x = { ssid: ss.getId(), fs: ss.getId(), secs: SECT, kind: 'projet', projectId: proj.id, created: Date.now(), sig: '', rsig: '', rm: 1 };
   // Premier envoi : si la fonction SQL manque ou si le secret est faux, on le sait tout de suite et on ne laisse pas de feuille morte
   try { sync_(x); } catch (e) { DriveApp.getFileById(x.ssid).setTrashed(true); throw new Error('Supabase a refusé la feuille (SQL installé ? secret identique ?) : ' + e.message); }
   // Une seule feuille active par projet : l'ancienne n'est plus lue
@@ -238,7 +257,19 @@ function projectTab_(sh, sec, p, price, pre, names, n) {
     const f = TAILLES.map((t, i) => ['=SUMPRODUCT((' + col('B', 1) + '<>"")*(' + col('C', 1) + '=H' + (ROW0 + i) + ')*((' + col('D', 1) + '="")+' + col('D', 1) + '))']);
     sh.getRange(ROW0, 9, f.length + 1, 1).setFormulas(f.concat([['=SUM(I' + ROW0 + ':I' + (ROW0 + f.length - 1) + ')']])).setFontWeight('bold');
   } else sh.hideColumns(3);
-  [45, 250, 75, 85, 125, 115, 20, 75, 75].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  // Bloc « Transfert au trésorier »
+  const r2 = ROW0 + NREM - 1, km = 'K' + ROW0 + ':K' + r2, lm = 'L' + ROW0 + ':L' + r2;
+  sh.getRange('K1:M1').merge().setValue('TRANSFERT AU TRÉSORIER').setVerticalAlignment('middle'); head('K1:M1', BLACK);
+  sh.getRange('K2:M2').merge().setValue(sec); head('K2:M2', RED);
+  sh.getRange('K3:M3').merge().setFormula('="Reste sur toi : "&TEXT(SUM(' + col('E') + ')-SUMPRODUCT(' + km + '*' + lm + ');"# ##0")&" DA"').setFontWeight('bold').setFontColor('#ff6b82').setFontSize(13);
+  sh.getRange('K4:M5').merge().setValue('Tu donnes l’argent au trésorier ? Écris le montant, puis coche « Transférer ». 1 ligne = 1 remise : ne modifie pas une ligne déjà reçue, prends la suivante.').setFontStyle('italic').setFontColor('#a39a98').setWrap(true);
+  sh.getRange('K6:M6').setValues([['Montant remis (DA)', 'Transférer', 'État']]); head('K6:M6', RED);
+  sh.getRange(ROW0, 11, NREM, 1).setNumberFormat('#,##0').setDataValidation(dv().requireNumberBetween(1, 10000000).setAllowInvalid(false).setHelpText('Montant en DA, chiffres seulement').build());
+  sh.getRange(ROW0, 12, NREM, 1).insertCheckboxes().setHorizontalAlignment('center');
+  sh.getRange(ROW0, 11, NREM, 3).setBorder(true, true, true, true, true, true, '#3a3030', SpreadsheetApp.BorderStyle.SOLID);
+  const pr = sh.getRange(ROW0, 13, NREM, 1).protect().setDescription('État rempli par le site');
+  pr.removeEditors(pr.getEditors());
+  [45, 250, 75, 85, 125, 115, 20, 75, 75, 20, 150, 90, 170].forEach((w, i) => sh.setColumnWidth(i + 1, w));
   sh.setRowHeight(1, 44); sh.setRowHeight(4, 30); sh.setRowHeight(5, 40); sh.setFrozenRows(6);
 }
 
@@ -259,6 +290,18 @@ function readOrders_(x) {
     });
   });
   return rows;
+}
+
+// { "onglet-ligne": { a: montant, h: collecteur } } : seulement les lignes cochées
+function readRemits_(x) {
+  const ss = SpreadsheetApp.openById(x.ssid), out = {};
+  x.secs.forEach((name, i) => {
+    const sh = ss.getSheetByName(name);
+    if (!sh) throw new Error('onglet « ' + name + ' » introuvable : ne le renomme pas');
+    const h = String(sh.getRange('C4').getValue() || '').trim() || 'Collecteur ' + name;
+    sh.getRange(ROW0, 11, NREM, 2).getValues().forEach((r, k) => { const a = Math.round(+r[0]) || 0; if (r[1] === true && a > 0) out[i + '-' + k] = { a: a, h: h }; });
+  });
+  return out;
 }
 
 function readPresent_(x) {
