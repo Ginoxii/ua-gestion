@@ -6,7 +6,7 @@ const P = PropertiesService.getScriptProperties();
 const SECT = ['Dely Ibrahim', 'Saïd Hamdine', 'Ben Aknoun'];
 const RED = '#c8102e', BLACK = '#000000';
 const TAILLES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'];
-const JOURS = { reunion: 14, projet: 60 };   // durée de synchronisation après la création
+const JOURS = { reunion: 14, projet: 60, depense: 3650 };   // durée de synchronisation après la création
 
 function sb_(path, jwt, opt) {
   opt = opt || {};
@@ -40,6 +40,7 @@ function doPost(e) {
     const prof = sb_('/rest/v1/profiles?select=role&user_id=eq.' + u.id, jwt);
     if (!prof.length || prof[0].role !== 'admin') throw new Error('Réservé aux administrateurs');
     if (b.action === 'recu') return out_(saveReceipt_(b));
+    if (b.id === '_depense') return out_(expenseBook_(b.nouveau === true));
     const rows = sb_('/rest/v1/docs?select=id,data&collection=eq.members&limit=5000', jwt);
     if (b.action === 'projet') {
       const p = sb_('/rest/v1/docs?select=id,data&collection=eq.projects&id=eq.' + encodeURIComponent(b.id), jwt);
@@ -138,6 +139,7 @@ function remits_(x) {
 
 // Lit une feuille et l'envoie à Supabase seulement si son contenu a changé
 function sync_(x) {
+  if (x.kind === 'depense') return expenses_(x);
   if (x.kind === 'projet') remits_(x);
   const data = x.kind === 'projet' ? readOrders_(x) : readPresent_(x), sig = hash_(data);
   if (sig === x.sig) return;
@@ -169,13 +171,96 @@ function syncAll() {
       try {
         const upd = DriveApp.getFileById(x.ssid).getLastUpdated().getTime();
         // remise en attente : on redemande son état au plus toutes les 15 min
-        if (upd === x.seen && !(x.wait && now - (x.wt || 0) > 14 * 6e4)) return;   // feuille inchangée : on ne l'ouvre pas (quota Google)
+        if (upd === x.seen && !(x.wait && now - (x.wt || 0) > 14 * 6e4) && !(x.kind === 'depense' && now - (x.wt || 0) > 59 * 6e4)) return;   // feuille inchangée : on ne l'ouvre pas (quota Google)
         sync_(x); x.seen = upd; save_(x);
       } catch (e) { console.error(x.ssid + ' : ' + e); }
     });
     // supprime les déclencheurs des vieilles feuilles (limite de 20)
     ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'onSheetEdit' && ids.indexOf(t.getTriggerSourceId()) < 0) ScriptApp.deleteTrigger(t); });
   } finally { lock.releaseLock(); }
+}
+
+// ---- Feuille des dépenses du trésorier : une seule, permanente. Colonnes A à I visibles, J = identifiant caché de la ligne
+const ND = 500, PAYP = 'Paiement produit', CATS = [PAYP, 'Peinture', 'Tissu', 'Transport', 'Tenue', 'Autre'];
+function expenseBook_(fresh) {
+  const cur = P.getKeys().filter(k => k.indexOf('f_') === 0).map(k => JSON.parse(P.getProperty(k))).filter(x => x && x.kind === 'depense')[0];
+  if (cur && !fresh) {
+    try { const f = DriveApp.getFileById(cur.ssid); if (!f.isTrashed()) return { url: f.getUrl(), warn: '' }; } catch (e) { console.error(e); }
+  }
+  const ss = newBook_('Dépenses — Trésorier'), sh = ss.getSheets()[0].setName('Dépenses'), meta = ss.insertSheet('_data'), last = ROW0 + ND - 1, warns = [];
+  const head = (a, bg) => sh.getRange(a).setBackground(bg).setFontColor('#ffffff').setFontWeight('bold');
+  if (sh.getMaxRows() < last) sh.insertRowsAfter(sh.getMaxRows(), last - sh.getMaxRows());
+  sh.setTabColor(RED); sh.setHiddenGridlines(true);
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).setBackground('#0d0b0b').setFontColor('#f3eded');
+  sh.getRange('A1:I1').merge().setValue('DÉPENSES').setFontSize(16).setVerticalAlignment('middle'); head('A1:I1', BLACK);
+  sh.getRange('A2:I2').merge().setValue('Argent sorti de la caisse par le trésorier'); head('A2:I2', RED);
+  sh.getRange('A3:I3').merge().setFormula('="Total coché : "&TEXT(SUMPRODUCT(C' + ROW0 + ':C' + last + '*H' + ROW0 + ':H' + last + ');"# ##0")&" DA"').setFontWeight('bold').setFontColor('#ff6b82').setFontSize(13);
+  sh.getRange('A4:I5').merge().setValue('1 ligne = 1 dépense. Remplis la ligne, puis coche « Envoyer » : elle arrive sur le site, à confirmer. Pour un « Paiement produit », le projet et « Payé à » sont obligatoires. Ne modifie plus une ligne déjà confirmée.').setFontStyle('italic').setFontColor('#a39a98').setWrap(true).setVerticalAlignment('middle');
+  sh.getRange('A6:I6').setValues([['N°', 'Date', 'Montant (DA)', 'Type', 'Projet', 'Payé à', 'Détail', 'Envoyer', 'État']]); head('A6:I6', RED);
+  const nums = []; for (let k = 1; k <= ND; k++) nums.push([k]);
+  sh.getRange(ROW0, 1, ND, 1).setValues(nums).setHorizontalAlignment('center').setFontColor('#a39a98');
+  const dv = () => SpreadsheetApp.newDataValidation();
+  sh.getRange(ROW0, 2, ND, 1).setNumberFormat('dd/mm/yyyy').setDataValidation(dv().requireDate().setAllowInvalid(false).setHelpText('Une date, ex. 23/12/2026. Vide = aujourd’hui').build());
+  sh.getRange(ROW0, 3, ND, 1).setNumberFormat('#,##0').setDataValidation(dv().requireNumberBetween(1, 100000000).setAllowInvalid(false).setHelpText('Montant en DA, chiffres seulement').build());
+  sh.getRange(ROW0, 4, ND, 1).setDataValidation(dv().requireValueInList(CATS, true).setAllowInvalid(false).build());
+  sh.getRange(ROW0, 5, ND, 1).setDataValidation(dv().requireValueInRange(meta.getRange(1, 1, 300, 1), true).setAllowInvalid(false).build());
+  sh.getRange(ROW0, 8, ND, 1).insertCheckboxes().setHorizontalAlignment('center');
+  const body = sh.getRange(ROW0, 1, ND, 9);
+  body.setBorder(true, true, true, true, true, true, '#3a3030', SpreadsheetApp.BorderStyle.SOLID);
+  sh.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$H' + ROW0 + '=TRUE').setBackground('#3a1218').setFontColor('#ffffff').setRanges([body]).build()]);
+  const pr = sh.getRange(ROW0, 9, ND, 2).protect().setDescription('État rempli par le site'); pr.removeEditors(pr.getEditors());
+  [45, 100, 120, 150, 170, 150, 230, 80, 190].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  sh.hideColumns(10); sh.setRowHeight(1, 44); sh.setRowHeight(4, 30); sh.setRowHeight(5, 30); sh.setFrozenRows(6);
+  meta.hideSheet(); SpreadsheetApp.flush();
+  const x = { ssid: ss.getId(), kind: 'depense', created: Date.now() };
+  try { sync_(x); } catch (e) { DriveApp.getFileById(x.ssid).setTrashed(true); throw new Error('Supabase a refusé la feuille (SQL installé ? secret identique ?) : ' + e.message); }
+  if (cur) {
+    try { sync_(cur); DriveApp.getFileById(cur.ssid).setName('(ancienne) Dépenses — Trésorier'); } catch (e) { warns.push('ancienne feuille : ' + e.message); }
+    P.deleteProperty('f_' + cur.ssid);
+  }
+  save_(x);
+  DriveApp.getFileById(x.ssid).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.EDIT);
+  try { ScriptApp.newTrigger('onSheetEdit').forSpreadsheet(ss).onEdit().create(); } catch (e) { warns.push('mise à jour toutes les 5 min au lieu d’instantanée (' + e.message + ')'); }
+  return { url: ss.getUrl(), warn: warns.join(' | ') };
+}
+
+function expenses_(x) {
+  const ss = SpreadsheetApp.openById(x.ssid), sh = ss.getSheetByName('Dépenses'), meta = ss.getSheetByName('_data');
+  if (!sh) throw new Error('onglet « Dépenses » introuvable : ne le renomme pas');
+  const n = sh.getMaxRows() - ROW0 + 1, tz = ss.getSpreadsheetTimeZone(), pid = {}, rows = {}, used = {}, bad = {};
+  const pj = meta.getRange(1, 1, 300, 2).getValues(); pj.forEach(r => { if (r[0]) pid[r[0]] = r[1]; });
+  const v = sh.getRange(ROW0, 2, n, 9).getValues();
+  const ids = v.map((r, i) => {   // l'identifiant suit la ligne si on en supprime une autre ; une ligne copiée en reçoit un nouveau
+    const on = r[6] === true; let id = String(r[8] || '');
+    if (used[id]) id = '';
+    if (!on) { if (id) used[id] = 1; return [id]; }
+    const a = Math.round(+r[1]) || 0;
+    if (a <= 0) bad[i] = '⚠ Écris le montant';
+    else if (r[2] === PAYP && !pid[r[3]]) bad[i] = '⚠ Choisis le projet';
+    else if (r[2] === PAYP && !String(r[4]).trim()) bad[i] = '⚠ Écris « Payé à »';
+    if (!id && !bad[i]) id = Utilities.getUuid();
+    if (id) used[id] = 1;
+    if (!bad[i]) rows[id] = { a: a, d: r[0] && r[0].getTime ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd') : '', c: String(r[2] || ''), p: pid[r[3]] || '', b: String(r[4] || ''), l: String(r[5] || '') };
+    return [id];
+  });
+  // identifiants écrits AVANT l'envoi : si l'envoi échoue, le suivant reprend les mêmes, donc pas de doublon
+  if (ids.some((d, i) => d[0] !== String(v[i][8] || ''))) { sh.getRange(ROW0, 10, n, 1).setValues(ids); SpreadsheetApp.flush(); }
+  const res = sb_('/rest/v1/rpc/sheet_out', null, { method: 'post', payload: JSON.stringify({ p_secret: P.getProperty('SHEET_SECRET'), p_sheet: x.ssid, p_rows: rows }) }) || {};
+  const st = res.st || {};
+  const txt = v.map((r, i) => { const s = st[ids[i][0]]; return [bad[i] || (!s ? '' : s.st === 'ok' ? '✔ Confirmé : ' + s.a + ' DA' : s.st === 'void' ? '✖ Refusé' : '⏳ En attente')]; });
+  if (txt.some((t, i) => t[0] !== v[i][7])) sh.getRange(ROW0, 9, n, 1).setValues(txt);
+  const seen = {}, list = Object.keys(res.pj || {}).map(id => { let l = String(res.pj[id] || '').trim() || id; if (seen[l]) l += ' (' + id + ')'; seen[l] = 1; return [l, id]; })
+    .sort((a, b) => a[0].localeCompare(b[0])).slice(0, 300);
+  while (list.length < 300) list.push(['', '']);
+  if (JSON.stringify(list) !== JSON.stringify(pj)) {
+    // projet renommé sur le site : on corrige aussi les lignes déjà remplies, sinon elles perdraient leur projet
+    const byId = {}; list.forEach(l => { if (l[1]) byId[l[1]] = l[0]; });
+    const col = v.map(r => [byId[pid[r[3]]] || r[3]]);
+    meta.getRange(1, 1, 300, 2).setValues(list); SpreadsheetApp.flush();
+    if (col.some((c, i) => c[0] !== v[i][3])) sh.getRange(ROW0, 5, n, 1).setValues(col);
+  }
+  x.wt = Date.now();
+  x.wait = Object.keys(st).some(k => st[k].st === 'pending');
 }
 
 // ---- Feuille d'un projet : un onglet par secteur, rempli par son collecteur
