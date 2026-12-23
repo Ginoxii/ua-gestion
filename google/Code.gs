@@ -40,6 +40,8 @@ function doPost(e) {
     const prof = sb_('/rest/v1/profiles?select=role&user_id=eq.' + u.id, jwt);
     if (!prof.length || prof[0].role !== 'admin') throw new Error('Réservé aux administrateurs');
     if (b.action === 'recu') return out_(saveReceipt_(b));
+    if (b.id === '_feuilles') return out_(listSheets_());
+    if (b.id === '_fermer') return out_(closeSheet_(String(b.ssid || ''), b.force === true));
     if (b.id === '_depense') return out_(expenseBook_(b.nouveau === true));
     const rows = sb_('/rest/v1/docs?select=id,data&collection=eq.members&limit=5000', jwt);
     if (b.action === 'projet') {
@@ -166,6 +168,7 @@ function syncAll() {
     const now = Date.now(), ids = [];
     P.getKeys().filter(k => k.indexOf('f_') === 0).forEach(k => {
       const x = JSON.parse(P.getProperty(k));
+      if (!x) return;   // fermée entre-temps
       if (now - x.created > JOURS[x.kind || 'reunion'] * 864e5) { P.deleteProperty(k); return; }
       ids.push(x.ssid);
       try {
@@ -177,6 +180,44 @@ function syncAll() {
     });
     // supprime les déclencheurs des vieilles feuilles (limite de 20)
     ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'onSheetEdit' && ids.indexOf(t.getTriggerSourceId()) < 0) ScriptApp.deleteTrigger(t); });
+  } finally { lock.releaseLock(); }
+}
+
+// ---- Feuilles ouvertes : liste et fermeture depuis le site
+function listSheets_() {
+  migrate_();
+  let warn = '';
+  const tr = () => ScriptApp.getProjectTriggers();
+  if (!tr().some(t => t.getHandlerFunction() === 'syncAll')) {   // sans lui, pas de ménage ni de rattrapage
+    try { setup(); } catch (e) { warn = 'vérification toutes les 5 min impossible à activer : ' + e.message; }
+  }
+  const T = tr(), src = {};
+  T.forEach(t => { if (t.getHandlerFunction() === 'onSheetEdit') src[t.getTriggerSourceId()] = 1; });
+  const list = P.getKeys().filter(k => k.indexOf('f_') === 0).map(k => JSON.parse(P.getProperty(k))).filter(x => x).map(x => {
+    let name = 'Feuille introuvable', gone = true;
+    try { const f = DriveApp.getFileById(x.ssid); name = f.getName(); gone = f.isTrashed(); } catch (e) { console.error(x.ssid + ' : ' + e); }
+    return { ssid: x.ssid, kind: x.kind || 'reunion', name: name, gone: gone, created: x.created, live: !!src[x.ssid] };
+  }).sort((a, b) => b.created - a.created);
+  return { ok: true, n: T.length, max: 20, warn: warn, list: list };
+}
+
+function closeSheet_(ssid, force) {
+  if (!/^[\w-]{10,}$/.test(ssid)) throw new Error('feuille inconnue');
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    migrate_();
+    const x = load_(ssid);
+    let f = null; try { f = DriveApp.getFileById(ssid); } catch (e) { console.error(ssid + ' : ' + e); }
+    // plus suivie par le script : on ne touche qu'à un fichier qu'il a créé
+    if (!x && (!f || !/^(\(ancienne\) )*(Projet|Présences|Dépenses) — /.test(f.getName()))) throw new Error('feuille inconnue');
+    if (x && !force) {
+      try { sync_(x); } catch (e) { return { retry: true, error: 'Les dernières lignes n’ont pas pu être récupérées (' + e.message + ')' }; }
+    }
+    ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'onSheetEdit' && t.getTriggerSourceId() === ssid) ScriptApp.deleteTrigger(t); });
+    P.deleteProperty('f_' + ssid);
+    let warn = '';
+    try { if (f) f.setTrashed(true); } catch (e) { warn = 'mets la feuille à la corbeille toi-même (' + e.message + ')'; }
+    return { ok: true, warn: warn };
   } finally { lock.releaseLock(); }
 }
 
