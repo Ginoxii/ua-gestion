@@ -243,7 +243,7 @@ const live=()=>M.filter(m=>!m.deleted);
 const mts=()=>[...R].sort((a,b)=>(a.date+a.id).localeCompare(b.date+b.id));
 // ---- stats
 function stats(m){
-  const el=mts().filter(r=>(!r.sector||r.sector===m.sector)&&(!m.since||r.date>=m.since));
+  const el=mts().filter(r=>(!r.sector||r.sector===m.sector)&&(!m.since||r.date>=m.since)&&counts(r));
   let miss=0,cur=0,max=0,run=0;const hist=[];
   el.forEach(r=>{const p=!!(r.present&&r.present[m.id]);hist.push({r,p});if(p)run=0;else{miss++;run++;max=Math.max(max,run)}});
   for(let i=el.length-1;i>=0;i--){if(r_p(el[i],m))break;cur++}
@@ -345,7 +345,9 @@ function cotModal(id){
 function cotSum(c,L){const n=L.filter(m=>(+(c.paid&&c.paid[m.id])||0)>=c.amount).length;return `${fmtD(c.date)} · ${DA(c.amount)} / membre · Encaissé : <b>${DA(L.reduce((a,m)=>a+Math.min(+(c.paid&&c.paid[m.id])||0,c.amount),0))}</b> · ${n}/${L.length} payés`}
 function cotList(c,L){const q=ui.mq.toLowerCase();return L.filter(m=>`${m.nom} ${m.prenom}`.toLowerCase().includes(q)&&(!ui.cu||(+(c.paid&&c.paid[m.id])||0)<c.amount)).map(m=>{const p=+(c.paid&&c.paid[m.id])||0;return `<div class="li"><span class="f">${esc(m.nom)} ${esc(m.prenom)}<br><span class="tag ${p>=c.amount?"o":"r"}">${p>=c.amount?"Payé":p>0?"Partiel":"Impayé"}</span></span><input type="number" min="0" value="${p}" data-pay="${m.id}" ${canW?"":"disabled"}><button class="g" data-full="${m.id}" ${canW?"":"disabled"}>✔ Payé</button></div>`}).join("")||'<p class="mu">Aucun membre.</p>'}
 // ---- résumé des dernières réunions (membres actifs ; une réunion sans aucune présence est considérée non remplie)
-const filled=r=>Object.values(r.present||{}).some(Boolean);
+const filled=r=>{for(const k in r.present||{})if(r.present[k])return true;return false};
+// une réunion compte (absences, alertes, résumé) si sa date est arrivée et qu'au moins une personne est cochée
+const counts=r=>r.date<=today()&&filled(r);
 // présence de chaque secteur à une réunion ; L = membres concernés
 const bySec=(r,L)=>SECT.map(s=>{const g=L.filter(m=>m.sector===s),p=g.filter(m=>r_p(r,m)).length;return{s,tot:g.length,p,rate:g.length?Math.round(p/g.length*100):0}}).filter(x=>x.tot);
 const secLine=(r,L)=>r.sector?"":bySec(r,L).map(x=>`<span class="tag">${esc(x.s)} : ${x.p}/${x.tot} (${x.rate}%)</span>`).join(" ");
@@ -358,7 +360,7 @@ function bilan(){
   const ok=past.filter(x=>filled(x.r)),cand=ok.slice(-n),L=cand.filter(x=>!off[x.r.id]),prev=ok.slice(0,-n).slice(-n),sum=(a,k)=>a.reduce((s,x)=>s+x[k],0);
   const rate=pct(sum(L,"p"),sum(L,"tot")),pr=pct(sum(prev,"p"),sum(prev,"tot"));
   const mem=act.map(m=>{const c=L.map(x=>el(x.r,m)?r_p(x.r,m):null),e=c.filter(v=>v!==null),p=e.filter(Boolean).length;let st=0;for(let i=e.length-1;i>=0&&!e[i];i--)st++;return{m,c,tot:e.length,p,st,rate:pct(p,e.length)}}).filter(x=>x.tot).sort((a,b)=>b.rate-a.rate||b.p-a.p||(a.m.nom+a.m.prenom).localeCompare(b.m.nom+b.m.prenom));
-  const hist=mts().filter(r=>r.date<=today()&&filled(r)),ever=act.map(m=>{const h=hist.filter(r=>el(r,m)),v=h.filter(r=>r_p(r,m));return{m,n:h.length,p:v.length}}),nev=ever.filter(x=>x.n&&!x.p).sort((a,b)=>SECT.indexOf(a.m.sector)-SECT.indexOf(b.m.sector)||b.n-a.n||(a.m.nom+a.m.prenom).localeCompare(b.m.nom+b.m.prenom));
+  const hist=mts().filter(counts),ever=act.map(m=>{const h=hist.filter(r=>el(r,m)),v=h.filter(r=>r_p(r,m));return{m,n:h.length,p:v.length}}),nev=ever.filter(x=>x.n&&!x.p).sort((a,b)=>SECT.indexOf(a.m.sector)-SECT.indexOf(b.m.sector)||b.n-a.n||(a.m.nom+a.m.prenom).localeCompare(b.m.nom+b.m.prenom));
   const zs=(s,z)=>{const a=L.filter(x=>!x.r.sector===z).flatMap(x=>x.by.filter(y=>y.s===s));return a.length?pct(sum(a,"p"),sum(a,"tot")):null};
   const secs=SECT.map(s=>{const g=mem.filter(x=>x.m.sector===s);return{zone:zs(s,true),own:zs(s,false),nev:nev.filter(x=>x.m.sector===s).length,s,n:g.length,rate:pct(sum(g,"p"),sum(g,"tot")),full:g.filter(x=>x.p===x.tot).length,zero:g.filter(x=>!x.p).length}}).filter(x=>x.n);
   const by=[...L].sort((a,b)=>b.rate-a.rate);
