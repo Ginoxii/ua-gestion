@@ -42,6 +42,7 @@ function doPost(e) {
     if (b.action === 'recu') return out_(saveReceipt_(b));
     if (b.id === '_feuilles') return out_(listSheets_());
     if (b.id === '_fermer') return out_(closeSheet_(String(b.ssid || ''), b.force === true));
+    if (b.id === '_bilan') return out_(reportBook_(b.b || {}));
     if (b.id === '_depense') return out_(expenseBook_(b.nouveau === true));
     const rows = sb_('/rest/v1/docs?select=id,data&collection=eq.members&limit=5000', jwt);
     if (b.action === 'projet') {
@@ -115,6 +116,113 @@ function createSheet_(b, rows) {
   save_(entry);
   try { ScriptApp.newTrigger('onSheetEdit').forSpreadsheet(ss).onEdit().create(); } catch (e) { warns.push('déclencheur : ' + e.message); }
   return { url: ss.getUrl(), warn: warns.join(' | ') };
+}
+
+// ---- Résumé des réunions : photo à un instant donné, calculée par le site. Aucun déclencheur, rien ne revient vers le site.
+const COUL = { 'Dely Ibrahim': '#c8102e', 'Ben Aknoun': '#2a78d6', 'Saïd Hamdine': '#eda100' };   // une couleur fixe par secteur
+function reportBook_(b) {
+  if (!b.L || !b.L.length) throw new Error('aucune réunion à résumer');
+  const tx = v => { const s = String(v == null ? '' : v); return /^[=+\-@']/.test(s) ? "'" + s : s; };   // un nom n'est jamais une formule
+  const pc = v => v == null ? '–' : v / 100, warns = [], GREY = '#666666';
+  const ss = newBook_('Bilan des réunions — ' + tx(b.jour));
+  try {
+    // Un onglet : titre noir, sous-titre rouge, puis un tableau avec en-tête
+    const tab = (name, title, cols, rows, widths) => {
+      const sh = ss.insertSheet(name, ss.getSheets().length), w = cols.length;
+      if (w > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), w - sh.getMaxColumns());
+      if (rows.length + 4 > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), rows.length + 4 - sh.getMaxRows());
+      sh.setTabColor(RED); sh.setHiddenGridlines(true);
+      sh.getRange(1, 1, 1, w).setBackground(BLACK).setFontColor('#ffffff').setFontSize(15).setFontWeight('bold').setVerticalAlignment('middle');
+      sh.getRange(2, 1, 1, w).setBackground(RED).setFontColor('#ffffff').setFontWeight('bold');
+      sh.getRange(1, 1).setValue(title); sh.getRange(2, 1).setValue(tx(b.periode));
+      sh.getRange(4, 1, 1, w).setNumberFormat('@').setValues([cols.map(tx)]).setBackground(BLACK).setFontColor('#ffffff').setFontWeight('bold').setWrap(true).setHorizontalAlignment('center').setVerticalAlignment('middle');
+      if (rows.length) {
+        sh.getRange(5, 1, rows.length, 1).setNumberFormat('@');   // « 12/11 2026 » reste du texte, pas une date
+        sh.getRange(5, 1, rows.length, w).setValues(rows).setHorizontalAlignment('center').setBorder(true, true, true, true, true, true, '#dddddd', SpreadsheetApp.BorderStyle.SOLID);
+        sh.getRange(5, 1, rows.length, 1).setHorizontalAlignment('left').setFontWeight('bold');
+      }
+      widths.forEach((x, i) => sh.setColumnWidth(i + 1, x));
+      sh.setRowHeight(1, 40); sh.setFrozenRows(4);
+      return sh;
+    };
+
+    // Résumé
+    const R = ss.getSheets()[0]; R.setName('Résumé');
+    R.setTabColor(BLACK); R.setHiddenGridlines(true);
+    for (let c = 1; c <= 6; c++) R.setColumnWidth(c, 150);
+    R.getRange(1, 1, 1, 6).merge().setValue('BILAN DES RÉUNIONS').setBackground(BLACK).setFontColor('#ffffff').setFontSize(20).setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('middle');
+    R.getRange(2, 1, 1, 6).merge().setValue(tx(b.periode) + '  ·  ' + tx(b.filtre)).setBackground(RED).setFontColor('#ffffff').setFontWeight('bold').setHorizontalAlignment('center');
+    R.setRowHeight(1, 52); R.setRowHeight(4, 46); R.setRowHeight(5, 36);
+    R.getRange(4, 1, 1, 6).setNumberFormat('@').setValues([b.k.map(x => tx(x[0]))]).setFontSize(24).setFontWeight('bold').setFontColor(RED).setBackground('#f5f5f5').setHorizontalAlignment('center').setVerticalAlignment('middle');
+    R.getRange(5, 1, 1, 6).setValues([b.k.map(x => tx(x[1]))]).setFontSize(9).setFontColor(GREY).setBackground('#f5f5f5').setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
+    const ns = b.secs.length;
+    R.getRange(7, 1, 1, 6).setValues([['Secteur', 'Membres', 'Présence totale', 'Réunions de zone', 'Réunions du secteur', 'Jamais venus']]).setBackground(BLACK).setFontColor('#ffffff').setFontWeight('bold').setHorizontalAlignment('center').setWrap(true);
+    R.getRange(8, 1, ns, 6).setValues(b.secs.map(s => [tx(s[0]), s[1], pc(s[2]), pc(s[3]), pc(s[4]), s[5]])).setHorizontalAlignment('center').setBorder(true, true, true, true, true, true, '#dddddd', SpreadsheetApp.BorderStyle.SOLID);
+    R.getRange(8, 3, ns, 3).setNumberFormat('0%');
+    R.getRange(8, 1, ns, 1).setHorizontalAlignment('left').setFontWeight('bold');
+    R.getRange(9 + ns, 1, 1, 6).merge().setValue('Un membre compte seulement pour les réunions de zone et les réunions de son secteur.').setFontColor(GREY).setFontStyle('italic');
+
+    // Réunions de zone, secteur par secteur
+    const Z = b.L.filter(x => !x.s), names = b.secs.map(s => s[0]);
+    const lab = x => tx(x.c + ' ' + x.t), of = (x, s) => x.by.filter(y => y[0] === s)[0];
+    let zs = null;
+    if (Z.length) {
+      zs = tab('Zone par secteur', 'PARTICIPATION DES SECTEURS AUX RÉUNIONS DE ZONE', ['Réunion'].concat(names, ['Total'], names.map(n => n + ' : présents')),
+        Z.map(x => [lab(x)].concat(names.map(s => { const y = of(x, s); return y ? y[1] / y[2] : ''; }), [x.p / x.n], names.map(s => { const y = of(x, s); return y ? y[1] + ' sur ' + y[2] : '–'; }))),
+        [260].concat(names.map(() => 120), [90], names.map(() => 150)));
+      zs.getRange(5, 2, Z.length, names.length + 1).setNumberFormat('0%');
+    }
+    // Toutes les réunions
+    const as = tab('Toutes les réunions', 'TOUTES LES RÉUNIONS', ['Réunion', 'Taux', 'Présents', 'Concernés', 'Date', 'Type'],
+      b.L.map(x => [lab(x), x.p / x.n, x.p, x.n, "'" + x.d, x.s ? tx(x.s) : 'Zone']), [260, 90, 90, 90, 130, 150]);
+    as.getRange(5, 2, b.L.length, 1).setNumberFormat('0%');
+    // Jamais venus
+    const nv = tab('Jamais venus', 'JAMAIS VENUS DEPUIS LE DÉBUT : ' + b.nev.length, ['Membre', 'Secteur', 'Réunions manquées'], b.nev.map(x => [tx(x[0]), tx(x[1]), x[2]]), [300, 160, 160]);
+    nv.getRange(2, 1).setValue('Toutes les réunions passées qui concernent le membre');
+    if (b.nev.length) nv.getRange(4, 1, b.nev.length + 1, 3).createFilter();
+    else nv.getRange(5, 1).setValue('Tout le monde est venu au moins une fois 🎉');
+    // Détail des membres
+    const nm = b.L.length, ms = tab('Membres', 'DÉTAIL DES MEMBRES', ['Membre', 'Secteur', 'Présences', 'Concerné par', 'Taux'].concat(b.L.map(x => x.c + ' ' + x.t)),
+      b.mem.map(m => [tx(m[0]), tx(m[1]), m[2], m[3], m[2] / m[3]].concat(m[4])), [240, 130, 90, 100, 70].concat(b.L.map(() => 95)));
+    if (b.mem.length) {
+      ms.getRange(5, 5, b.mem.length, 1).setNumberFormat('0%');
+      ms.getRange(5, 6, b.mem.length, nm).setBackgrounds(b.mem.map(m => m[4].map(v => v === '✔' ? '#d9f2e3' : v === '✖' ? '#ffd6dc' : '#f1f1f1')));
+      ms.getRange(4, 1, b.mem.length + 1, 5 + nm).createFilter();
+    }
+    ms.getRange(3, 1).setValue('✔ présent · ✖ absent · – pas concerné').setFontColor(GREY).setFontStyle('italic');
+    ms.setFrozenColumns(1);
+
+    // Graphiques : un problème sur l'un d'eux ne doit pas empêcher de livrer la feuille
+    let row = 11 + ns;
+    const chart = (title, sh, r, c, h, w, colors, max) => {
+      try {
+        let k = R.newChart().asColumnChart().addRange(sh.getRange(r, c, h, 1)).addRange(sh.getRange(r, w[0], h, w[1])).setNumHeaders(1).setTitle(title).setColors(colors)
+          .setLegendPosition(w[1] > 1 ? Charts.Position.TOP : Charts.Position.NONE).setOption('width', 900).setOption('height', 360).setPosition(row, 1, 0, 0);
+        k = k.setRange(0, max);
+        R.insertChart(k.build()); row += 19;
+      } catch (e) { warns.push('graphique « ' + title + ' » : ' + e.message); }
+    };
+    // Au-delà de 12 réunions les barres deviennent illisibles : le graphique garde les dernières, le tableau garde tout
+    const plot = (title, sh, n, w, colors) => {
+      const h = Math.min(n, 12);
+      if (n <= 12) return chart(title, sh, 4, 1, n + 1, w, colors, 1);
+      // plage continue obligatoire : copie des dernières lignes à droite du tableau
+      const c0 = w[0] + w[1] + 8, v = [[''].concat(sh.getRange(4, w[0], 1, w[1]).getValues()[0])].concat(sh.getRange(5 + n - h, 1, h, 1).getValues().map((l, i) => [l[0]].concat(sh.getRange(5 + n - h + i, w[0], 1, w[1]).getValues()[0])));
+      sh.getRange(4, c0, h + 1, 1 + w[1]).setValues(v).setFontColor('#999999');
+      sh.getRange(5, c0 + 1, h, w[1]).setNumberFormat('0%');
+      chart(title + ' (12 dernières)', sh, 4, c0, h + 1, [c0 + 1, w[1]], colors, 1);
+    };
+    if (zs) plot('Participation de chaque secteur aux réunions de zone', zs, Z.length, [2, names.length], names.map(n => COUL[n] || GREY));
+    plot('Présence par réunion', as, b.L.length, [2, 1], [RED]);
+    if (b.nev.length) chart('Membres jamais venus, par secteur', R, 7, 1, ns + 1, [6, 1], [RED], Math.max.apply(null, b.secs.map(s => s[5]).concat(4)));
+    R.activate();
+    SpreadsheetApp.flush();
+    try { DriveApp.getFileById(ss.getId()).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { warns.push('partage : ' + e.message); }
+    return { url: ss.getUrl(), warn: warns.join(' | ') };
+  } catch (e) {
+    try { DriveApp.getFileById(ss.getId()).setTrashed(true); } catch (x) { console.error(x); }
+    throw e;
+  }
 }
 
 // À lancer UNE fois à la main (Exécuter > setup) : filet de sécurité, vérifie les feuilles toutes les 5 minutes
